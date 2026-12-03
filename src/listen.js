@@ -5,7 +5,32 @@ import { readState, updateState } from './state.js';
 import { telegram } from './telegram.js';
 import { cliArgs, runCrewboss, runDetached, tickDetached } from './crewboss.js';
 
-export const HELP = 'Duties:\n/new <goal> — create a read duty\n/new! <goal> — create a write duty\n/list — list active, paused and waiting duties\n/pause <number or id>\n/resume <number or id>\nAgents:\n/agent <persona> <task> — launch an agent\n/runs — recent run events\nTasks:\n/projects — list projects\n/tasks [number or project] — list open tasks\n/task <number or project> <title> — add a task\n/done <number or id> — complete a task\nRoutines:\n/routines — list routines and last status\n/run <routine> — start a routine\nMemory:\n/memory <query> — search notes\n/help — show this help\nReply to a duty or agent message, or send plain text to the last one that wrote to this chat.';
+export function helpText(dotName) {
+  return `Just talk to ${dotName || 'your dot'} — send plain text and it answers directly.\n\n` +
+    'Responsibilities:\n' +
+    '/list — list responsibilities\n' +
+    '/new <goal> — create a read responsibility\n' +
+    '/new! <goal> — create a write responsibility\n' +
+    '/pause <number or id>\n' +
+    '/resume <number or id>\n' +
+    'Agents:\n' +
+    '/agent <persona> <task> — launch an agent\n' +
+    '/runs — recent run events\n' +
+    'Tasks:\n' +
+    '/projects — list projects\n' +
+    '/tasks [number or project] — list open tasks\n' +
+    '/task <number or project> <title> — add a task\n' +
+    '/done <number or id> — complete a task\n' +
+    'Routines:\n' +
+    '/routines — list routines and last status\n' +
+    '/run <routine> — start a routine\n' +
+    'Memory:\n' +
+    '/memory <query> — search notes\n' +
+    '/help — show this help\n' +
+    'Reply to a responsibility or agent message to answer it directly.';
+}
+
+export const HELP = helpText();
 
 export function splitMessage(value, limit = 4096) {
   const chunks = [];
@@ -43,10 +68,41 @@ export function createListener({
     for (const text of splitMessage(value)) result = await api('sendMessage', { chat_id: chat, text });
     return result;
   };
+  const sendTyping = async chat => {
+    try { await api('sendChatAction', { chat_id: chat, action: 'typing' }); }
+    catch (error) { log(`Telegram typing action: ${error.message}`); }
+  };
   const authorized = (chat, user) => settings.chats.includes(String(chat)) && settings.chats.includes(String(user));
+  const resolveDefaultDot = async () => {
+    if (settings.dot) return { ok: true, ref: settings.dot, label: settings.dot };
+    const list = parseArray(await cli(['dot', 'list', '--json']), 'dot list');
+    if (list.length === 1) {
+      const dot = list[0];
+      const ref = dot?.id || dot?.name;
+      const label = dot?.name || dot?.id;
+      if (!ref) throw new Error('crewboss dot list returned an invalid dot.');
+      return { ok: true, ref: String(ref), label: String(label) };
+    }
+    if (list.length === 0) {
+      return {
+        ok: false,
+        reason: 'No dot exists yet. Create one with `crewboss dot add <name>`, or set CREWBOSS_DOT=<name or id> in your environment or workspace .env.',
+      };
+    }
+    const names = list.map(dot => dot?.name || dot?.id).filter(Boolean).join(', ');
+    return {
+      ok: false,
+      reason: `Multiple dots exist (${names}). Set CREWBOSS_DOT=<name or id> in your environment or workspace .env to choose the default dot.`,
+    };
+  };
+  const requireDot = async () => {
+    const dot = await resolveDefaultDot();
+    if (!dot.ok) throw new Error(dot.reason);
+    return dot;
+  };
   const duties = async () => {
-    const parsed = JSON.parse(await cli(['duty', 'list', '--json']));
-    if (!Array.isArray(parsed)) throw new Error('crewboss duty list did not return an array.');
+    const dot = await requireDot();
+    const parsed = parseArray(await cli(['duty', 'list', '--dot', dot.ref, '--json']), 'duty list');
     return parsed.filter(duty => duty.status === 'active' || duty.status === 'paused' || duty.awaiting_reply);
   };
   const targetDuty = async value => {
@@ -58,9 +114,10 @@ export function createListener({
     if (!duty) throw new Error(`No duty numbered ${value}. Use /list.`);
     return duty.id;
   };
-  const say = async (chat, targetArgs, text, label) => {
+  const say = async (chat, targetArgs, text, { label, home = false } = {}) => {
     try { await cli(['duty', 'say', ...targetArgs, text]); }
     catch (error) { await send(chat, `Could not send reply: ${error.message}`); return; }
+    if (home) { await sendTyping(chat); return; }
     tickDetached(settings, spawn);
     await send(chat, `→ ${label || targetArgs.at(-1)}`);
   };
@@ -84,7 +141,6 @@ export function createListener({
       if (!Number.isInteger(result.message_id)) throw new Error('Telegram sendMessage returned no message ID.');
       await update(settings.statePath, state => {
         state.refRun[`${chat}:${result.message_id}`] = String(event.run_id);
-        state.lastTarget[chat] = { type: 'run', id: String(event.run_id) };
       });
     }
   };
@@ -182,18 +238,21 @@ export function createListener({
       const copyRef = `${chat}:${callback.message.message_id}`;
       const state = read(settings.statePath);
       const ref = state.refs[copyRef] || copyRef;
+      const info = state.refDuty[ref];
+      const home = Boolean(info?.home);
       const choice = match[1] === 'yes' ? 'Yes' : 'No';
       try {
         await cli(['duty', 'say', '--ref', ref, choice]);
       } catch (error) { await send(chat, `Could not send reply: ${error.message}`); return; }
-      tickDetached(settings, spawn);
+      if (!home) tickDetached(settings, spawn);
       try {
         await api('editMessageText', {
           chat_id: chat, message_id: callback.message.message_id,
           text: `${callback.message.text || ''}\n\nAnswered: ${choice}`,
         });
       } catch (error) { log(`Telegram edit after reply: ${error.message}`); }
-      await send(chat, `→ ${state.refDuty[ref]?.title || 'duty'}`);
+      if (home) await sendTyping(chat);
+      else await send(chat, `→ ${info?.title || 'duty'}`);
       return;
     }
     const message = updateItem.message;
@@ -207,10 +266,19 @@ export function createListener({
       const action = command[1].toLowerCase();
       const argument = command[2]?.trim();
       try {
-        if (action === 'help' || action === 'start') await send(chat, HELP);
-        else if (action === 'new' || action === 'new!') {
+        if (action === 'help' || action === 'start') {
+          let label = settings.dot;
+          if (!label) {
+            try {
+              const dot = await resolveDefaultDot();
+              if (dot.ok) label = dot.label;
+            } catch { /* fall back to generic help when dot list fails */ }
+          }
+          await send(chat, helpText(label));
+        } else if (action === 'new' || action === 'new!') {
           if (!argument) throw new Error(`Usage: /${action} <goal>`);
-          const args = ['duty', 'add', argument];
+          const dot = await requireDot();
+          const args = ['duty', 'add', argument, '--dot', dot.ref];
           if (action === 'new!') args.push('--mode', 'write');
           args.push('--json');
           const duty = JSON.parse(await cli(args));
@@ -218,7 +286,7 @@ export function createListener({
         } else if (action === 'list') {
           const list = await duties();
           await send(chat, list.length ? list.map((duty, index) =>
-            `${index + 1}. ${duty.title} (${duty.id}) — ${duty.awaiting_reply ? 'waiting for reply' : duty.status}`).join('\n') : 'No active, paused or waiting duties.');
+            `${index + 1}. ${duty.title} (${duty.id}) — ${duty.awaiting_reply ? 'waiting for reply' : duty.status}`).join('\n') : 'No active, paused or waiting responsibilities.');
         } else if (action === 'pause' || action === 'resume') {
           const id = await targetDuty(argument);
           await cli(['duty', action, id]);
@@ -293,12 +361,16 @@ export function createListener({
       const copyRef = `${chat}:${message.reply_to_message.message_id}`;
       if (state.refRun[copyRef]) { await sayRun(chat, state.refRun[copyRef], text); return; }
       const ref = state.refs[copyRef] || copyRef;
-      await say(chat, ['--ref', ref], text, state.refDuty[ref]?.title || 'duty');
+      const info = state.refDuty[ref];
+      await say(chat, ['--ref', ref], text, { label: info?.title || 'duty', home: Boolean(info?.home) });
     } else {
-      const target = state.lastTarget[String(chat)] || (state.lastDuty[String(chat)] ? { type: 'duty', id: state.lastDuty[String(chat)] } : null);
-      if (!target) { await send(chat, `No recent duty or agent for this chat.\n\n${HELP}`); return; }
-      if (target.type === 'run') await sayRun(chat, target.id, text);
-      else await say(chat, [target.id], text, state.refDuty[Object.keys(state.refDuty).find(ref => state.refDuty[ref].id === target.id)]?.title || target.id);
+      let dot;
+      try { dot = await resolveDefaultDot(); }
+      catch (error) { await send(chat, `Could not resolve default dot: ${error.message}`); return; }
+      if (!dot.ok) { await send(chat, dot.reason); return; }
+      try { await cli(['dot', 'say', dot.ref, text]); }
+      catch (error) { await send(chat, `Could not send message: ${error.message}`); return; }
+      await sendTyping(chat);
     }
   }
 

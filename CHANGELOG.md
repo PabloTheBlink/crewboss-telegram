@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Make Telegram a conversation with your default dot: plain text calls `crewboss dot say` without spawning `tick`, shows Telegram's typing indicator, and skips the acknowledgement message.
+- Resolve the default dot from `CREWBOSS_DOT` (environment or workspace `.env`) or automatically when exactly one dot exists, with short setup help when none or several exist.
+- Format outgoing messages with the dot name (and ` · <responsibility title>` for responsibilities) and avoid extra `tick` spawns when replying to the dot's own messages.
+- Scope `/list`, `/new`, and `/new!` to the default dot (`--dot`), update `/help` to lead with talking to the dot, and remove the last-duty plain-text fallback while keeping state pruning.
+
 ## 0.2.0
 
 - Forward agent questions and blocked events to allowed chats, route replies to `crewboss say`, and report completion of chat-launched runs.

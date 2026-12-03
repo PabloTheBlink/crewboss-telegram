@@ -58,11 +58,14 @@ test('parseEnv reads quotes, comments, and bare values', () => {
 
 test('loadSettings uses workspace .env and lets environment override each key', () => {
   const cwd = directory();
-  fs.writeFileSync(path.join(cwd, '.env'), 'TELEGRAM_BOT_TOKEN="000:FAKE_TOKEN"\nTELEGRAM_CHAT_ID=101,202\nCREWBOSS_BIN=./local\n');
-  const value = loadSettings({ cwd, env: { TELEGRAM_CHAT_ID: '303' } });
+  fs.writeFileSync(path.join(cwd, '.env'), 'TELEGRAM_BOT_TOKEN="000:FAKE_TOKEN"\nTELEGRAM_CHAT_ID=101,202\nCREWBOSS_BIN=./local\nCREWBOSS_DOT=Nova\n');
+  const fromEnvFile = loadSettings({ cwd, env: {} });
+  assert.equal(fromEnvFile.dot, 'Nova');
+  const value = loadSettings({ cwd, env: { TELEGRAM_CHAT_ID: '303', CREWBOSS_DOT: 'dot99' } });
   assert.equal(value.token, '000:FAKE_TOKEN');
   assert.deepEqual(value.chats, ['303']);
   assert.equal(value.bin, './local');
+  assert.equal(value.dot, 'dot99');
 });
 
 test('loadSettings reports a missing token clearly', () => {
@@ -83,7 +86,27 @@ test('channel splits messages within the 4096-character HTML limit', () => {
   assert.ok(formatChunks(request({ text: '😀'.repeat(3000) }).args).every(chunk => chunk.length <= 4096));
 });
 
-test('channel sends a question keyboard, returns first ref, and records all copies and last duty', async () => {
+test('channel formats headers for dot home messages, dot responsibilities, and standalone duties', () => {
+  const dot = { id: 'dot1', name: 'Nova' };
+  assert.deepEqual(
+    formatChunks(request({ duty: { id: 'home1', title: 'Nova' }, dot, kind: 'message', text: 'Hi there' }).args),
+    ['<b>Nova</b>\nHi there'],
+  );
+  assert.deepEqual(
+    formatChunks(request({ duty: { id: 'home1', title: 'Nova' }, dot, kind: 'question', text: 'Ship it?' }).args),
+    ['<b>Nova</b> ❓\nShip it?'],
+  );
+  assert.deepEqual(
+    formatChunks(request({ duty: { id: 'resp1', title: 'Watch <PRs>' }, dot, kind: 'message', text: '2 open' }).args),
+    ['<b>Nova · Watch &lt;PRs&gt;</b>\n2 open'],
+  );
+  assert.deepEqual(
+    formatChunks(request({ dot: null, kind: 'message', text: 'Plain' }).args),
+    ['<b>Review &lt;work&gt;</b>\nPlain'],
+  );
+});
+
+test('channel sends a question keyboard, returns first ref, and records copies and dot metadata', async () => {
   const cwd = directory();
   const value = { ...settings(cwd), chats: ['101', '202'] };
   const calls = [];
@@ -92,15 +115,20 @@ test('channel sends a question keyboard, returns first ref, and records all copi
     calls.push({ url, body: JSON.parse(options.body) });
     return { ok: true, json: async () => ({ ok: true, result: { message_id: nextId++ } }) };
   };
-  assert.deepEqual(await sendChannel(request({ kind: 'question', text: 'Proceed?' }), { settings: value, fetch }), { ref: '101:50' });
+  const dot = { id: 'dot1', name: 'Nova' };
+  assert.deepEqual(await sendChannel(request({ kind: 'question', text: 'Proceed?', dot }), { settings: value, fetch }), { ref: '101:50' });
   assert.equal(calls.length, 2);
+  assert.equal(calls[0].body.text, '<b>Nova · Review &lt;work&gt;</b> ❓\nProceed?');
   assert.deepEqual(calls[0].body.reply_markup.inline_keyboard[0].map(button => button.text), ['Yes', 'No']);
   assert.equal(calls[0].body.parse_mode, 'HTML');
+  assert.deepEqual(
+    await sendChannel(request({ duty: { id: 'home1', title: 'Nova' }, dot, kind: 'message', text: 'Ready', message_id: 8 }), { settings: value, fetch }),
+    { ref: '101:52' },
+  );
   const state = readState(value.statePath);
-  assert.deepEqual(state.lastDuty, { '101': 'abc12345', '202': 'abc12345' });
-  assert.deepEqual(state.lastTarget, { '101': { type: 'duty', id: 'abc12345' }, '202': { type: 'duty', id: 'abc12345' } });
   assert.equal(state.refs['202:51'], '101:50');
-  assert.deepEqual(state.refDuty['101:50'], { id: 'abc12345', title: 'Review <work>' });
+  assert.deepEqual(state.refDuty['101:50'], { id: 'abc12345', title: 'Review <work>', dot, home: false });
+  assert.deepEqual(state.refDuty['101:52'], { id: 'home1', title: 'Nova', dot, home: true });
 });
 
 test('channel emits error JSON and nonzero exit on Telegram API failure', async () => {

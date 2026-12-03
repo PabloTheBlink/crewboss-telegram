@@ -4,12 +4,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { createListener, HELP } from '../src/listen.js';
+import { createListener, HELP, helpText } from '../src/listen.js';
 import { readState, updateState } from '../src/state.js';
 
-function fixture({ cli = () => '', telegram = () => ({ message_id: 20 }), chats = ['101'], config } = {}) {
+function fixture({ cli = () => '', telegram = () => ({ message_id: 20 }), chats = ['101'], config, dot } = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'telegram-listen-test-'));
-  const settings = { token: '000:FAKE_TOKEN', chats, cwd, config, bin: 'crewboss', statePath: path.join(cwd, '.crewboss/telegram/state.json') };
+  const settings = { token: '000:FAKE_TOKEN', chats, cwd, config, dot, bin: 'crewboss', statePath: path.join(cwd, '.crewboss/telegram/state.json') };
   const calls = { cli: [], api: [], tick: [], detached: [], logs: [] };
   const spawn = (bin, args, options) => {
     if (args.at(-1) === 'tick') {
@@ -52,9 +52,12 @@ test('listener ignores unauthorized chats and users', async () => {
   assert.equal(calls.logs.length, 2);
 });
 
-test('reply to a bot message uses mapped ref and spawns detached tick with config', async () => {
+test('reply to a responsibility message uses mapped ref and spawns detached tick with config', async () => {
   const { listener, settings, calls } = fixture({ config: '/fake/config.json' });
-  await updateState(settings.statePath, state => { state.refs['101:77'] = '202:55'; state.refDuty['202:55'] = { id: 'abc12345', title: 'Check work' }; });
+  await updateState(settings.statePath, state => {
+    state.refs['101:77'] = '202:55';
+    state.refDuty['202:55'] = { id: 'abc12345', title: 'Check work', dot: { id: 'dot1', name: 'Nova' }, home: false };
+  });
   await listener.handle(message('Done', { reply_to_message: { from: { is_bot: true }, message_id: 77 } }));
   assert.deepEqual(calls.cli[0].args, ['--config', '/fake/config.json', 'duty', 'say', '--ref', '202:55', 'Done']);
   assert.deepEqual(calls.tick[0].args, ['--config', '/fake/config.json', 'tick']);
@@ -63,11 +66,24 @@ test('reply to a bot message uses mapped ref and spawns detached tick with confi
   assert.deepEqual(sent(calls), ['→ Check work']);
 });
 
-test('reply to a pruned bot message falls back to its Telegram copy ref', async () => {
+test('reply to a dot home message uses duty say --ref without extra tick and shows typing', async () => {
   const { listener, settings, calls } = fixture();
-  await updateState(settings.statePath, state => { state.lastDuty['101'] = 'abc12345'; });
+  await updateState(settings.statePath, state => {
+    state.refs['101:88'] = '101:88';
+    state.refDuty['101:88'] = { id: 'home1234', title: 'Nova', dot: { id: 'dot1', name: 'Nova' }, home: true };
+  });
+  await listener.handle(message('Sounds good', { reply_to_message: { from: { is_bot: true }, message_id: 88 } }));
+  assert.deepEqual(calls.cli[0].args, ['duty', 'say', '--ref', '101:88', 'Sounds good']);
+  assert.equal(calls.tick.length, 0);
+  assert.deepEqual(calls.api, [{ method: 'sendChatAction', body: { chat_id: 101, action: 'typing' } }]);
+  assert.deepEqual(sent(calls), []);
+});
+
+test('reply to a pruned bot message falls back to its Telegram copy ref', async () => {
+  const { listener, calls } = fixture();
   await listener.handle(message('Older answer', { reply_to_message: { from: { is_bot: true }, message_id: 77 } }));
   assert.deepEqual(calls.cli[0].args, ['duty', 'say', '--ref', '101:77', 'Older answer']);
+  assert.equal(calls.tick.length, 1);
   assert.deepEqual(sent(calls), ['→ duty']);
 });
 
@@ -81,6 +97,19 @@ test('button answers callback, sends Yes, edits message, and ticks', async () =>
   assert.equal(calls.tick.length, 1);
 });
 
+test('button on a dot home question answers without extra tick and shows typing', async () => {
+  const { listener, settings, calls } = fixture();
+  await updateState(settings.statePath, state => {
+    state.refs['101:77'] = '101:77';
+    state.refDuty['101:77'] = { id: 'home1234', title: 'Nova', dot: { id: 'dot1', name: 'Nova' }, home: true };
+  });
+  await listener.handle({ callback_query: { id: 'callback1', data: 'q:7:yes', from: { id: 101 }, message: { chat: { id: 101 }, message_id: 77, text: 'Proceed?' } } });
+  assert.deepEqual(calls.api.map(call => call.method), ['answerCallbackQuery', 'editMessageText', 'sendChatAction']);
+  assert.deepEqual(calls.api[2].body, { chat_id: 101, action: 'typing' });
+  assert.deepEqual(calls.cli[0].args, ['duty', 'say', '--ref', '101:77', 'Yes']);
+  assert.equal(calls.tick.length, 0);
+});
+
 test('button sends No and reports say failure without editing', async () => {
   const { listener, calls } = fixture({ cli: () => new Error('duty unavailable') });
   await listener.handle({ callback_query: { id: 'callback2', data: 'q:7:no', from: { id: 101 }, message: { chat: { id: 101 }, message_id: 77, text: 'Proceed?' } } });
@@ -90,51 +119,72 @@ test('button sends No and reports say failure without editing', async () => {
   assert.equal(calls.tick.length, 0);
 });
 
-test('plain text goes to the last duty and acknowledges', async () => {
-  const { listener, settings, calls } = fixture();
-  await updateState(settings.statePath, state => { state.lastDuty['101'] = 'abc12345'; });
-  await listener.handle(message('Please continue'));
-  assert.deepEqual(calls.cli[0].args, ['duty', 'say', 'abc12345', 'Please continue']);
-  assert.equal(calls.tick.length, 1);
-  assert.deepEqual(sent(calls), ['→ abc12345']);
+test('plain text uses CREWBOSS_DOT without tick, ack, or dot list and shows typing', async () => {
+  const { listener, calls } = fixture({ dot: 'Nova' });
+  await listener.handle(message('Please check open PRs'));
+  assert.deepEqual(calls.cli.map(call => call.args), [['dot', 'say', 'Nova', 'Please check open PRs']]);
+  assert.equal(calls.tick.length, 0);
+  assert.deepEqual(calls.api, [{ method: 'sendChatAction', body: { chat_id: 101, action: 'typing' } }]);
+  assert.deepEqual(sent(calls), []);
 });
 
-test('plain text without a last duty shows help', async () => {
-  const { listener, calls } = fixture();
-  await listener.handle(message('hello'));
-  assert.equal(calls.cli.length, 0);
-  assert.match(sent(calls)[0], /No recent duty/);
-  assert.match(sent(calls)[0], /\/new/);
+test('plain text resolves a single dot from dot list --json when CREWBOSS_DOT is unset', async () => {
+  const { listener, calls } = fixture({
+    cli: args => args[0] === 'dot' && args[1] === 'list' ? JSON.stringify([{ id: 'dot1', name: 'Nova' }]) : '',
+  });
+  await listener.handle(message('Morning update?'));
+  assert.deepEqual(calls.cli.map(call => call.args), [
+    ['dot', 'list', '--json'],
+    ['dot', 'say', 'dot1', 'Morning update?'],
+  ]);
+  assert.equal(calls.tick.length, 0);
+  assert.deepEqual(calls.api, [{ method: 'sendChatAction', body: { chat_id: 101, action: 'typing' } }]);
 });
 
-test('/new creates a read duty and /new! creates a write duty', async () => {
-  const { listener, calls } = fixture({ cli: args => JSON.stringify({ id: 'abc12345', title: args[2] }) });
+test('plain text shows setup help when no dots or several dots exist', async () => {
+  const none = fixture({ cli: () => JSON.stringify([]) });
+  await none.listener.handle(message('hello'));
+  assert.deepEqual(none.calls.cli.map(call => call.args), [['dot', 'list', '--json']]);
+  assert.equal(none.calls.tick.length, 0);
+  assert.match(sent(none.calls)[0], /crewboss dot add/);
+  assert.match(sent(none.calls)[0], /CREWBOSS_DOT/);
+
+  const several = fixture({ cli: () => JSON.stringify([{ id: 'd1', name: 'Nova' }, { id: 'd2', name: 'Atlas' }]) });
+  await several.listener.handle(message('hello'));
+  assert.deepEqual(several.calls.cli.map(call => call.args), [['dot', 'list', '--json']]);
+  assert.equal(several.calls.tick.length, 0);
+  assert.match(sent(several.calls)[0], /Nova, Atlas/);
+  assert.match(sent(several.calls)[0], /CREWBOSS_DOT/);
+});
+
+test('/new creates a read responsibility and /new! creates a write responsibility with --dot', async () => {
+  const { listener, calls } = fixture({ dot: 'Nova', cli: args => JSON.stringify({ id: 'abc12345', title: args[2] }) });
   await listener.handle(message('/new Review logs'));
   await listener.handle(message('/new! Fix logs'));
-  assert.deepEqual(calls.cli[0].args, ['duty', 'add', 'Review logs', '--json']);
-  assert.deepEqual(calls.cli[1].args, ['duty', 'add', 'Fix logs', '--mode', 'write', '--json']);
+  assert.deepEqual(calls.cli[0].args, ['duty', 'add', 'Review logs', '--dot', 'Nova', '--json']);
+  assert.deepEqual(calls.cli[1].args, ['duty', 'add', 'Fix logs', '--dot', 'Nova', '--mode', 'write', '--json']);
   assert.deepEqual(sent(calls), ['Created abc12345: Review logs', 'Created abc12345: Fix logs']);
 });
 
-test('/list numbers active, waiting and paused duties and omits done duties', async () => {
+test('/list uses --dot and numbers active, waiting and paused responsibilities', async () => {
   const list = [
     { id: 'a1', title: 'A', status: 'active', awaiting_reply: false },
     { id: 'b2', title: 'B', status: 'active', awaiting_reply: true },
     { id: 'c3', title: 'C', status: 'paused', awaiting_reply: false },
     { id: 'd4', title: 'D', status: 'done', awaiting_reply: false },
   ];
-  const { listener, calls } = fixture({ cli: () => JSON.stringify(list) });
+  const { listener, calls } = fixture({ dot: 'Nova', cli: () => JSON.stringify(list) });
   await listener.handle(message('/list'));
-  assert.deepEqual(calls.cli[0].args, ['duty', 'list', '--json']);
+  assert.deepEqual(calls.cli[0].args, ['duty', 'list', '--dot', 'Nova', '--json']);
   assert.equal(sent(calls)[0], '1. A (a1) — active\n2. B (b2) — waiting for reply\n3. C (c3) — paused');
 });
 
 test('/pause resolves a list number and /resume accepts an ID', async () => {
-  const { listener, calls } = fixture({ cli: args => args.includes('list') ? JSON.stringify([{ id: 'a1', title: 'A', status: 'active' }]) : '' });
+  const { listener, calls } = fixture({ dot: 'Nova', cli: args => args.includes('list') ? JSON.stringify([{ id: 'a1', title: 'A', status: 'active' }]) : '' });
   await listener.handle(message('/pause 1'));
   await listener.handle(message('/resume a1'));
   assert.deepEqual(calls.cli.map(call => call.args), [
-    ['duty', 'list', '--json'], ['duty', 'pause', 'a1'], ['duty', 'resume', 'a1'],
+    ['duty', 'list', '--dot', 'Nova', '--json'], ['duty', 'pause', 'a1'], ['duty', 'resume', 'a1'],
   ]);
 });
 
@@ -144,19 +194,28 @@ test('/pause treats an eight-digit duty ID as an ID', async () => {
   assert.deepEqual(calls.cli.map(call => call.args), [['duty', 'pause', '12345678']]);
 });
 
-test('/help and /start show command help', async () => {
-  const { listener, calls } = fixture();
-  await listener.handle(message('/help'));
-  await listener.handle(message('/start'));
-  assert.deepEqual(sent(calls), [HELP, HELP]);
+test('/help and /start lead with talking to the default dot', async () => {
+  const configured = fixture({ dot: 'Nova' });
+  await configured.listener.handle(message('/help'));
+  await configured.listener.handle(message('/start'));
+  assert.deepEqual(sent(configured.calls), [helpText('Nova'), helpText('Nova')]);
+  assert.match(sent(configured.calls)[0], /^Just talk to Nova/);
+
+  const discovered = fixture({ cli: () => JSON.stringify([{ id: 'd1', name: 'Aria' }]) });
+  await discovered.listener.handle(message('/help'));
+  assert.match(sent(discovered.calls)[0], /^Just talk to Aria/);
+
+  const fallback = fixture({ cli: () => JSON.stringify([]) });
+  await fallback.listener.handle(message('/help'));
+  assert.deepEqual(sent(fallback.calls), [HELP]);
 });
 
-test('say failure is reported and does not spawn tick', async () => {
-  const { listener, settings, calls } = fixture({ cli: () => new Error('ref not found') });
-  await updateState(settings.statePath, state => { state.lastDuty['101'] = 'abc12345'; });
-  await listener.handle(message('Answer'));
-  assert.match(sent(calls)[0], /ref not found/);
+test('say failure is reported and does not spawn tick or typing', async () => {
+  const { listener, calls } = fixture({ dot: 'Nova', cli: () => new Error('dot not found') });
+  await listener.handle(message('Hello'));
+  assert.match(sent(calls)[0], /dot not found/);
   assert.equal(calls.tick.length, 0);
+  assert.equal(calls.api.some(call => call.method === 'sendChatAction'), false);
 });
 
 test('pollOnce persists offset after each update', async () => {
@@ -215,7 +274,6 @@ test('question and blocked events reach only configured chats with run labels an
   const state = readState(settings.statePath);
   assert.equal(state.refRun['101:20'], '42');
   assert.equal(state.refRun['202:20'], '42');
-  assert.deepEqual(state.lastTarget['202'], { type: 'run', id: '42' });
   assert.equal(calls.api.some(call => call.body.chat_id === '303'), false);
 });
 
@@ -239,36 +297,26 @@ test('finished events only reach the chat that launched the run and other kinds 
   assert.match(sent(calls)[0], /^✅ builder@sample-repo \(run 42\)\nok$/);
 });
 
-test('reply to a forwarded agent message and subsequent plain text call crewboss say', async () => {
-  const { listener, calls } = fixture();
+test('reply to a forwarded agent message calls crewboss say while plain text still goes to the dot', async () => {
+  const { listener, calls } = fixture({ dot: 'Nova' });
   await listener.handleEvent(event(1, 'question'));
   await listener.handle(message('Use the safe option', { reply_to_message: { from: { is_bot: true }, message_id: 20 } }));
-  await listener.handle(message('Continue'));
+  await listener.handle(message('Anything else today?'));
   assert.deepEqual(calls.cli.map(call => call.args), [
-    ['say', '42', 'Use the safe option'], ['say', '42', 'Continue'],
+    ['say', '42', 'Use the safe option'],
+    ['dot', 'say', 'Nova', 'Anything else today?'],
   ]);
   assert.equal(calls.tick.length, 0);
-  assert.deepEqual(sent(calls).slice(1), ['→ run 42', '→ run 42']);
+  assert.deepEqual(sent(calls).slice(1), ['→ run 42']);
+  assert.deepEqual(calls.api.at(-1), { method: 'sendChatAction', body: { chat_id: 101, action: 'typing' } });
 });
 
 test('say failure on a finished run is reported without a duty tick', async () => {
   const { listener, calls } = fixture({ cli: () => new Error('run 42 already finished (ok); nobody will read it') });
   await listener.handleEvent(event(1, 'question'));
-  await listener.handle(message('Too late'));
+  await listener.handle(message('Too late', { reply_to_message: { from: { is_bot: true }, message_id: 20 } }));
   assert.match(sent(calls)[1], /already finished/);
   assert.equal(calls.tick.length, 0);
-});
-
-test('a later duty message restores plain text duty routing', async () => {
-  const { listener, settings, calls } = fixture();
-  await listener.handleEvent(event(1, 'question'));
-  await updateState(settings.statePath, state => {
-    state.lastDuty['101'] = 'abc12345';
-    state.lastTarget['101'] = { type: 'duty', id: 'abc12345' };
-  });
-  await listener.handle(message('Duty answer'));
-  assert.deepEqual(calls.cli[0].args, ['duty', 'say', 'abc12345', 'Duty answer']);
-  assert.equal(calls.tick.length, 1);
 });
 
 test('/agent starts detached and records its run from the started event', async () => {
@@ -354,12 +402,13 @@ test('/routines lists last status and /run starts detached', async () => {
 });
 
 test('/memory searches JSON notes and /help lists all command groups', async () => {
-  const { listener, calls } = fixture({ cli: () => JSON.stringify([{ id: 8, scope: 'global', text: 'Use small batches' }]) });
+  const { listener, calls } = fixture({ dot: 'Nova', cli: () => JSON.stringify([{ id: 8, scope: 'global', text: 'Use small batches' }]) });
   await listener.handle(message('/memory batches'));
   await listener.handle(message('/help'));
   assert.deepEqual(calls.cli[0].args, ['memory', 'search', 'batches', '--limit', '10', '--json']);
   assert.match(sent(calls)[0], /#8 \[global\] Use small batches/);
-  for (const group of ['Duties:', 'Agents:', 'Tasks:', 'Routines:', 'Memory:']) assert.match(sent(calls)[1], new RegExp(group));
+  assert.match(sent(calls)[1], /^Just talk to Nova/);
+  for (const group of ['Responsibilities:', 'Agents:', 'Tasks:', 'Routines:', 'Memory:']) assert.match(sent(calls)[1], new RegExp(group));
 });
 
 test('long command responses split below Telegram limit', async () => {

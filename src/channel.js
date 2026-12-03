@@ -4,8 +4,15 @@ import { readState, updateState } from './state.js';
 
 export const escapeHtml = text => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
-export function formatChunks({ duty, kind, text }, limit = 4096) {
-  const title = escapeHtml(duty.title);
+export const isDotHome = ({ duty, dot }) => Boolean(dot?.name && duty?.title === dot.name);
+
+export function formatHeader({ duty, dot }) {
+  if (dot?.name) return isDotHome({ duty, dot }) ? dot.name : `${dot.name} · ${duty.title}`;
+  return duty.title;
+}
+
+export function formatChunks({ duty, dot = null, kind, text }, limit = 4096) {
+  const title = escapeHtml(formatHeader({ duty, dot }));
   const marker = kind === 'question' ? ' ❓' : kind === 'error' ? ' ⚠️' : '';
   const heading = `<b>${title}</b>${marker}\n`;
   const headingLength = heading.length;
@@ -30,7 +37,9 @@ export function formatChunks({ duty, kind, text }, limit = 4096) {
 }
 
 export async function sendChannel(request, { settings = loadSettings(), fetch = globalThis.fetch, read = readState, update = updateState } = {}) {
+  const dot = request?.args?.dot;
   if (request?.op !== 'send' || !request.args?.duty?.id || !request.args?.duty?.title ||
+      (dot !== undefined && dot !== null && (!dot.id || !dot.name)) ||
       !['message', 'question', 'error'].includes(request.args.kind) || typeof request.args.text !== 'string' ||
       !Number.isInteger(request.args.message_id))
     throw new Error('Invalid channel send request.');
@@ -56,10 +65,12 @@ export async function sendChannel(request, { settings = loadSettings(), fetch = 
         state.outgoing[key] ||= {};
         state.outgoing[key][chat] ||= [];
         state.outgoing[key][chat][index] = result.message_id;
-        state.lastDuty[chat] = request.args.duty.id;
-        state.lastTarget[chat] = { type: 'duty', id: request.args.duty.id };
         state.refs[copy] = ref;
-        state.refDuty[ref] = { id: request.args.duty.id, title: request.args.duty.title };
+        state.refDuty[ref] = {
+          id: request.args.duty.id,
+          title: request.args.duty.title,
+          ...(dot ? { dot: { id: dot.id, name: dot.name }, home: isDotHome(request.args) } : {}),
+        };
       });
     }
   }

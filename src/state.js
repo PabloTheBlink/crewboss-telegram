@@ -14,9 +14,9 @@ function pruneTrackedMaps(state) {
 export function readState(statePath, fileSystem = fs) {
   try {
     const value = JSON.parse(fileSystem.readFileSync(statePath, 'utf8'));
-    return { offset: value.offset || 0, lastDuty: value.lastDuty || {}, lastTarget: value.lastTarget || {}, refs: value.refs || {}, refDuty: value.refDuty || {}, refRun: value.refRun || {}, outgoing: value.outgoing || {}, chatRuns: value.chatRuns || {}, pendingAgents: value.pendingAgents || {}, lastProjects: value.lastProjects || {}, lastTasks: value.lastTasks || {} };
+    return { offset: value.offset || 0, refs: value.refs || {}, refDuty: value.refDuty || {}, refRun: value.refRun || {}, outgoing: value.outgoing || {}, chatRuns: value.chatRuns || {}, pendingAgents: value.pendingAgents || {}, lastProjects: value.lastProjects || {}, lastTasks: value.lastTasks || {} };
   } catch (error) {
-    if (error.code === 'ENOENT') return { offset: 0, lastDuty: {}, lastTarget: {}, refs: {}, refDuty: {}, refRun: {}, outgoing: {}, chatRuns: {}, pendingAgents: {}, lastProjects: {}, lastTasks: {} };
+    if (error.code === 'ENOENT') return { offset: 0, refs: {}, refDuty: {}, refRun: {}, outgoing: {}, chatRuns: {}, pendingAgents: {}, lastProjects: {}, lastTasks: {} };
     throw error;
   }
 }
