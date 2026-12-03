@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- Forward agent questions and blocked events to allowed chats, route replies to `crewboss say`, and report completion of chat-launched runs.
+- Add background agent and routine launches, recent runs, project and task management, memory search, and grouped help commands.
+- Persist run routing and numbered listings, and split long Telegram responses.
+
 ## 0.1.0
 
 - Add Telegram channel delivery with HTML escaping, message splitting, question buttons, and reply references.

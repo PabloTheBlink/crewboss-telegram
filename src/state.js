@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 
 const MAX_ENTRIES = 500;
-const TRACKED_MAPS = ['refs', 'refDuty', 'outgoing'];
+const TRACKED_MAPS = ['refs', 'refDuty', 'outgoing', 'refRun', 'chatRuns', 'pendingAgents'];
 
 function pruneTrackedMaps(state) {
   for (const name of TRACKED_MAPS) {
@@ -14,9 +14,9 @@ function pruneTrackedMaps(state) {
 export function readState(statePath, fileSystem = fs) {
   try {
     const value = JSON.parse(fileSystem.readFileSync(statePath, 'utf8'));
-    return { offset: value.offset || 0, lastDuty: value.lastDuty || {}, refs: value.refs || {}, refDuty: value.refDuty || {}, outgoing: value.outgoing || {} };
+    return { offset: value.offset || 0, lastDuty: value.lastDuty || {}, lastTarget: value.lastTarget || {}, refs: value.refs || {}, refDuty: value.refDuty || {}, refRun: value.refRun || {}, outgoing: value.outgoing || {}, chatRuns: value.chatRuns || {}, pendingAgents: value.pendingAgents || {}, lastProjects: value.lastProjects || {}, lastTasks: value.lastTasks || {} };
   } catch (error) {
-    if (error.code === 'ENOENT') return { offset: 0, lastDuty: {}, refs: {}, refDuty: {}, outgoing: {} };
+    if (error.code === 'ENOENT') return { offset: 0, lastDuty: {}, lastTarget: {}, refs: {}, refDuty: {}, refRun: {}, outgoing: {}, chatRuns: {}, pendingAgents: {}, lastProjects: {}, lastTasks: {} };
     throw error;
   }
 }

@@ -19,10 +19,15 @@ export async function runCrewboss(settings, args, spawn = nodeSpawn) {
   });
 }
 
-export function tickDetached(settings, spawn = nodeSpawn) {
-  const child = spawn(settings.bin, cliArgs(settings, ['tick']), {
+export function runDetached(settings, args, spawn = nodeSpawn, log = console.error) {
+  const child = spawn(settings.bin, cliArgs(settings, args), {
     cwd: settings.cwd, detached: true, stdio: 'ignore',
   });
-  child.on('error', error => console.error(`Telegram tick: ${error.message}`));
+  child.on('error', error => log(`Telegram ${args[0]}: ${error.message}`));
   child.unref();
+  return child;
+}
+
+export function tickDetached(settings, spawn = nodeSpawn) {
+  return runDetached(settings, ['tick'], spawn);
 }

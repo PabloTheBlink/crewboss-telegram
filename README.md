@@ -1,6 +1,6 @@
 # crewboss-telegram
 
-Talk to your always-on crewboss duties from your phone. Duty messages arrive in an allowed Telegram chat; replies, Yes/No answers, and chat commands go back to crewboss.
+Manage crewboss from your phone. Duty messages and agent questions arrive in an allowed Telegram chat; replies, Yes/No answers, and chat commands go back to crewboss.
 
 Requires crewboss with mod services and Node.js 22.13 or newer. This mod has no dependencies.
 
@@ -30,7 +30,7 @@ Keep `.env` private. The bot token can control the bot. This repository ignores 
 From the crewboss workspace:
 
 ```sh
-crewboss mod add github:PabloTheBlink/crewboss-telegram
+crewboss mod add github:OWNER/crewboss-telegram
 ```
 
 Add these keys to the existing `crewboss.json` (keep its other required settings):
@@ -52,9 +52,9 @@ Then install the scheduled services and duty timer:
 crewboss routines install
 ```
 
-The channel is called once per outgoing duty message. The listener long-polls Telegram and is restarted by crewboss if it fails. Its offset, last duty per chat, message references, and partial deliveries are saved atomically at `.crewboss/telegram/state.json` in the workspace.
+The channel is called once per outgoing duty message. The listener long-polls Telegram and follows crewboss events; crewboss restarts it if it fails. Its offset, last target per chat, message references, recent task and project listings, chat-launched runs, and partial deliveries are saved atomically at `.crewboss/telegram/state.json` in the workspace.
 
-The state file keeps only the 500 most recent message references, reference duties, and outgoing delivery records in each map. Replies to older messages whose reference has been pruned fall back to the normal no-target handling.
+The state file keeps only the 500 most recent entries in each reference, outgoing delivery, and chat-launched run map. Task and project number listings keep at most 500 entries per chat. Replies to older duty messages whose reference has been pruned fall back to duty reference handling; older agent messages without a stored reference cannot be routed by reply.
 
 ## Chat commands
 
@@ -65,9 +65,20 @@ The state file keeps only the 500 most recent message references, reference duti
 | `/list` | Show numbered active, waiting and paused duties. |
 | `/pause <number or id>` | Pause a duty. |
 | `/resume <number or id>` | Resume a duty. |
-| `/help` or `/start` | Show help. |
+| `/agent <persona> <task>` | Launch an agent in the background. Its run ID arrives with the started event. |
+| `/runs` | Summarize recent started and finished events. Running status is inferred from the last 100 events. |
+| `/projects` | List numbered projects. |
+| `/tasks [number or project]` | List open tasks, optionally for a project. |
+| `/task <number or project> <title>` | Add a task. Project numbers refer to the last `/projects` listing. |
+| `/done <number or id>` | Complete a task. Numbers refer to the last `/tasks` listing. |
+| `/routines` | List routines with their last status. |
+| `/run <routine>` | Start a routine in the background. |
+| `/memory <query>` | Search memory notes and show the top 10 results. |
+| `/help` or `/start` | Show commands by group. |
 
-Reply directly to a duty's Telegram message to answer that duty. Use **Yes** or **No** on a question's buttons to send that choice. Ordinary text goes to the last duty that sent a message to the chat. Each successful answer starts a detached `crewboss tick`, so the duty can respond without waiting for the scheduled timer. The listener briefly acknowledges the answer in Telegram.
+Reply directly to a duty's Telegram message to answer that duty. Use **Yes** or **No** on a question's buttons to send that choice. Each successful duty answer starts a detached `crewboss tick`, so the duty can respond without waiting for the scheduled timer.
+
+When an agent sends `crewboss notify --kind question|blocked`, the listener forwards the event to every allowed chat with the run name, repository, and run ID. Reply to that Telegram message to send `crewboss say <run id> "<answer>"`. Plain text goes to the last duty or agent that wrote to that chat. crewboss reports when a run has already finished and can no longer read the answer. Runs launched with `/agent` also send a started message with the run ID and a finished message to the launching chat. The event follower starts at the latest event when the listener starts; after a child restart it resumes from the last event it processed. Long command output is split into Telegram messages under its 4096-character limit.
 
 ## Development
 

@@ -32,6 +32,24 @@ test('state saving keeps only the newest 500 tracked entries', async () => {
   }
 });
 
+test('state prunes agent references and launched runs to 500 entries', async () => {
+  const statePath = settings(directory()).statePath;
+  await updateState(statePath, state => {
+    for (let index = 0; index < 501; index++) {
+      state.refRun[`101:${index}`] = String(index);
+      state.chatRuns[index] = '101';
+      state.pendingAgents[index] = { chat: '101', persona: 'builder', task: `Task ${index}` };
+    }
+  });
+  const state = readState(statePath);
+  for (const map of [state.refRun, state.chatRuns, state.pendingAgents]) {
+    assert.equal(Object.keys(map).length, 500);
+    const prefix = map === state.refRun ? '101:' : '';
+    assert.equal(Object.hasOwn(map, `${prefix}0`), false);
+    assert.equal(Object.hasOwn(map, `${prefix}500`), true);
+  }
+});
+
 test('parseEnv reads quotes, comments, and bare values', () => {
   assert.deepEqual(parseEnv('# note\nTELEGRAM_BOT_TOKEN="000:FAKE_TOKEN"\nTELEGRAM_CHAT_ID=101, 202 # note\nexport CREWBOSS_BIN=./bin/crewboss\n'), {
     TELEGRAM_BOT_TOKEN: '000:FAKE_TOKEN', TELEGRAM_CHAT_ID: '101, 202', CREWBOSS_BIN: './bin/crewboss',
@@ -80,6 +98,7 @@ test('channel sends a question keyboard, returns first ref, and records all copi
   assert.equal(calls[0].body.parse_mode, 'HTML');
   const state = readState(value.statePath);
   assert.deepEqual(state.lastDuty, { '101': 'abc12345', '202': 'abc12345' });
+  assert.deepEqual(state.lastTarget, { '101': { type: 'duty', id: 'abc12345' }, '202': { type: 'duty', id: 'abc12345' } });
   assert.equal(state.refs['202:51'], '101:50');
   assert.deepEqual(state.refDuty['101:50'], { id: 'abc12345', title: 'Review <work>' });
 });

@@ -57,6 +57,7 @@ export async function sendChannel(request, { settings = loadSettings(), fetch = 
         state.outgoing[key][chat] ||= [];
         state.outgoing[key][chat][index] = result.message_id;
         state.lastDuty[chat] = request.args.duty.id;
+        state.lastTarget[chat] = { type: 'duty', id: request.args.duty.id };
         state.refs[copy] = ref;
         state.refDuty[ref] = { id: request.args.duty.id, title: request.args.duty.title };
       });
