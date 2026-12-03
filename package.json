@@ -1,0 +1,9 @@
+{
+  "name": "crewboss-telegram",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "files": ["src", "crewboss-mod.json", "README.md", "CHANGELOG.md", "LICENSE"],
+  "engines": { "node": ">=22.13" },
+  "scripts": { "test": "node --test" }
+}
