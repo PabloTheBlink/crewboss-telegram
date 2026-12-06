@@ -3,15 +3,82 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { parseEnv, loadSettings } from '../src/settings.js';
-import { readState } from '../src/state.js';
-import { updateState } from '../src/state.js';
-import { escapeHtml, formatChunks, sendChannel, main } from '../src/channel.js';
+import { migrateLegacyState, readState, updateState } from '../src/state.js';
+import { escapeHtml, formatChunks, formatTeamSummary, sendChannel, main } from '../src/channel.js';
 
 const directory = () => fs.mkdtempSync(path.join(os.tmpdir(), 'telegram-mod-test-'));
 const settings = cwd => ({ token: '000:FAKE_TOKEN', chats: ['101'], cwd, statePath: path.join(cwd, '.crewboss/telegram/state.json') });
-const request = (overrides = {}) => ({ op: 'send', args: { duty: { id: 'abc12345', title: 'Review <work>' }, kind: 'message', text: 'A & B', message_id: 7, ...overrides } });
+const request = (overrides = {}) => ({ op: 'send', args: { task: { id: 'task-a', title: 'Review <work>' }, team: null, kind: 'message', text: 'A & B', message_id: 7, ...overrides } });
+
+test('legacy Telegram refDuty entries migrate to team and task conversations with a backup', () => {
+  const statePath = `${settings(directory()).statePath}`;
+  const legacy = {
+    offset: 838462735,
+    refs: { '101:6': '101:6', '101:8': '101:8' },
+    refDuty: {
+      '101:6': { id: 'home-duty-a', title: 'Main duty', dot: 'team-a', home: true },
+      '101:8': { id: 'duty-b', title: 'Review work', dot: 'team-b', home: false },
+    },
+    refRun: { '101:121': '129' },
+    outgoing: { '1': { '101': [6] } },
+    chatRuns: {}, pendingAgents: {}, lastProjects: {}, lastTasks: {},
+  };
+  const original = `${JSON.stringify(legacy, null, 2)}\n`;
+  fs.mkdirSync(path.dirname(statePath), { recursive: true });
+  fs.writeFileSync(statePath, original);
+
+  assert.equal(migrateLegacyState(statePath), true);
+  assert.deepEqual(readState(statePath).refConversation, {
+    '101:6': { type: 'team', id: 'team-a', title: 'Main duty' },
+    '101:8': { type: 'task', id: 'duty-b', title: 'Review work' },
+  });
+  assert.equal(fs.readFileSync(`${statePath}.pre-0.4.bak`, 'utf8'), original);
+  assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).refDuty, undefined);
+  assert.equal(readState(statePath).offset, legacy.offset);
+  assert.deepEqual(readState(statePath).refs, legacy.refs);
+});
+
+test('legacy home Telegram entries migrate object dots using their id and name', () => {
+  const statePath = settings(directory()).statePath;
+  const legacy = {
+    refDuty: {
+      '101:6': { id: '432709aa', title: 'X', dot: { id: 'f7b9e6c4', name: 'Devetty' }, home: true },
+      '101:7': { id: '432709aa', title: 'Y', dot: { id: 'a1b2c3d4' }, home: true },
+    },
+  };
+  fs.mkdirSync(path.dirname(statePath), { recursive: true });
+  fs.writeFileSync(statePath, JSON.stringify(legacy));
+
+  assert.equal(migrateLegacyState(statePath), true);
+  const migrated = readState(statePath).refConversation;
+  assert.equal(migrated['101:6'].id, 'f7b9e6c4');
+  assert.notEqual(migrated['101:6'].id, '[object Object]');
+  assert.equal(migrated['101:6'].title, 'Devetty');
+  assert.equal(migrated['101:7'].id, 'a1b2c3d4');
+  assert.equal(migrated['101:7'].title, 'Y');
+});
+
+test('legacy Telegram state migration is idempotent and leaves modern state untouched', () => {
+  const statePath = settings(directory()).statePath;
+  const modern = { offset: 42, refs: {}, refConversation: { ref: { type: 'team', id: 'team-a', title: 'Main' } } };
+  fs.mkdirSync(path.dirname(statePath), { recursive: true });
+  fs.writeFileSync(statePath, `${JSON.stringify(modern, null, 2)}\n`);
+
+  assert.equal(migrateLegacyState(statePath), false);
+  assert.equal(fs.existsSync(`${statePath}.pre-0.4.bak`), false);
+  assert.equal(fs.readFileSync(statePath, 'utf8'), `${JSON.stringify(modern, null, 2)}\n`);
+
+  const legacy = { offset: 42, refDuty: { ref: { id: 'duty-a', title: 'Work', dot: 'team-a', home: false } } };
+  fs.writeFileSync(statePath, JSON.stringify(legacy));
+  assert.equal(migrateLegacyState(statePath), true);
+  const migrated = fs.readFileSync(statePath, 'utf8');
+  assert.equal(migrateLegacyState(statePath), false);
+  assert.equal(fs.readFileSync(statePath, 'utf8'), migrated);
+  assert.equal(readState(statePath).refConversation.ref.id, 'duty-a');
+});
 
 test('state saving keeps only the newest 500 tracked entries', async () => {
   const cwd = directory();
@@ -19,12 +86,12 @@ test('state saving keeps only the newest 500 tracked entries', async () => {
   await updateState(statePath, state => {
     for (let index = 0; index < 501; index++) {
       state.refs[`copy-${index}`] = `ref-${index}`;
-      state.refDuty[`ref-${index}`] = { id: `duty-${index}` };
+      state.refConversation[`ref-${index}`] = { id: `task-${index}` };
       state.outgoing[`message-${index}`] = { '101': [index] };
     }
   });
   const state = readState(statePath);
-  for (const [map, first, last] of [[state.refs, 'copy-1', 'copy-500'], [state.refDuty, 'ref-1', 'ref-500'], [state.outgoing, 'message-1', 'message-500']]) {
+  for (const [map, first, last] of [[state.refs, 'copy-1', 'copy-500'], [state.refConversation, 'ref-1', 'ref-500'], [state.outgoing, 'message-1', 'message-500']]) {
     assert.equal(Object.keys(map).length, 500);
     assert.equal(Object.hasOwn(map, first), true);
     assert.equal(Object.hasOwn(map, last), true);
@@ -58,14 +125,14 @@ test('parseEnv reads quotes, comments, and bare values', () => {
 
 test('loadSettings uses workspace .env and lets environment override each key', () => {
   const cwd = directory();
-  fs.writeFileSync(path.join(cwd, '.env'), 'TELEGRAM_BOT_TOKEN="000:FAKE_TOKEN"\nTELEGRAM_CHAT_ID=101,202\nCREWBOSS_BIN=./local\nCREWBOSS_DOT=Nova\n');
+  fs.writeFileSync(path.join(cwd, '.env'), 'TELEGRAM_BOT_TOKEN="000:FAKE_TOKEN"\nTELEGRAM_CHAT_ID=101,202\nCREWBOSS_BIN=./local\nCREWBOSS_TEAM=Nova\n');
   const fromEnvFile = loadSettings({ cwd, env: {} });
-  assert.equal(fromEnvFile.dot, 'Nova');
-  const value = loadSettings({ cwd, env: { TELEGRAM_CHAT_ID: '303', CREWBOSS_DOT: 'dot99' } });
+  assert.equal(fromEnvFile.team, 'Nova');
+  const value = loadSettings({ cwd, env: { TELEGRAM_CHAT_ID: '303', CREWBOSS_TEAM: 'team99' } });
   assert.equal(value.token, '000:FAKE_TOKEN');
   assert.deepEqual(value.chats, ['303']);
   assert.equal(value.bin, './local');
-  assert.equal(value.dot, 'dot99');
+  assert.equal(value.team, 'team99');
 });
 
 test('loadSettings reports a missing token clearly', () => {
@@ -86,27 +153,38 @@ test('channel splits messages within the 4096-character HTML limit', () => {
   assert.ok(formatChunks(request({ text: '😀'.repeat(3000) }).args).every(chunk => chunk.length <= 4096));
 });
 
-test('channel formats headers for dot home messages, dot responsibilities, and standalone duties', () => {
-  const dot = { id: 'dot1', name: 'Nova' };
-  assert.deepEqual(
-    formatChunks(request({ duty: { id: 'home1', title: 'Nova' }, dot, kind: 'message', text: 'Hi there' }).args),
-    ['<b>Nova</b>\nHi there'],
-  );
-  assert.deepEqual(
-    formatChunks(request({ duty: { id: 'home1', title: 'Nova' }, dot, kind: 'question', text: 'Ship it?' }).args),
-    ['<b>Nova</b> ❓\nShip it?'],
-  );
-  assert.deepEqual(
-    formatChunks(request({ duty: { id: 'resp1', title: 'Watch <PRs>' }, dot, kind: 'message', text: '2 open' }).args),
-    ['<b>Nova · Watch &lt;PRs&gt;</b>\n2 open'],
-  );
-  assert.deepEqual(
-    formatChunks(request({ dot: null, kind: 'message', text: 'Plain' }).args),
-    ['<b>Review &lt;work&gt;</b>\nPlain'],
-  );
+test('channel formats team and task headers with HTML escaping and question markers', () => {
+  assert.deepEqual(formatChunks(request({ team: { id: 'team-a', name: 'Platform' }, task: null, kind: 'message', text: 'Hi there' }).args), ['<b>Platform</b>\nHi there']);
+  assert.deepEqual(formatChunks(request({ kind: 'question', text: 'Ship <it>?' }).args), ['<b>Review &lt;work&gt;</b> ❓\nShip &lt;it&gt;?']);
+  assert.deepEqual(formatChunks(request({ task: null, team: null, kind: 'message', text: 'Plain' }).args), ['<b>crewboss</b>\nPlain']);
 });
 
-test('channel sends a question keyboard, returns first ref, and records copies and dot metadata', async () => {
+test('channel question message keeps Yes and No Telegram actions', async () => {
+  const cwd = directory();
+  let body;
+  await sendChannel(request({ kind: 'question', text: 'Proceed?' }), {
+    settings: settings(cwd),
+    fetch: async (_url, options) => {
+      body = JSON.parse(options.body);
+      return { ok: true, json: async () => ({ ok: true, result: { message_id: 33 } }) };
+    },
+  });
+  assert.deepEqual(body.reply_markup.inline_keyboard, [[
+    { text: 'Yes', callback_data: 'q:7:yes' },
+    { text: 'No', callback_data: 'q:7:no' },
+  ]]);
+});
+
+test("team header includes goal, metric, today's work, pending questions and proposal actions", () => {
+  const summary = formatTeamSummary({ goal: 'Ship safely', watches: [{ metric: true, last_output: '8', previous_output: '6' }], members: [{ name: 'Rae', lead: true, last_run: { started_at: new Date().toISOString(), summary: 'Reviewed release' } }], tasks: [{ title: 'Deploy', waiting_question: { text: 'Proceed?' } }], proposals: [{ id: 19, status: 'pending', member_name: 'Rae', text: 'Add review step' }] });
+  assert.match(summary.text, /Goal: Ship safely/);
+  assert.match(summary.text, /Metric: 8 \(previous: 6\)/);
+  assert.match(summary.text, /Rae \(lead\): Reviewed release/);
+  assert.match(summary.text, /Pending questions:\n• Deploy: Proceed\?/);
+  assert.deepEqual(summary.proposals.map(proposal => proposal.id), [19]);
+});
+
+test('channel adds team header and proposal controls, returns first ref, and records owner metadata', async () => {
   const cwd = directory();
   const value = { ...settings(cwd), chats: ['101', '202'] };
   const calls = [];
@@ -115,20 +193,24 @@ test('channel sends a question keyboard, returns first ref, and records copies a
     calls.push({ url, body: JSON.parse(options.body) });
     return { ok: true, json: async () => ({ ok: true, result: { message_id: nextId++ } }) };
   };
-  const dot = { id: 'dot1', name: 'Nova' };
-  assert.deepEqual(await sendChannel(request({ kind: 'question', text: 'Proceed?', dot }), { settings: value, fetch }), { ref: '101:50' });
-  assert.equal(calls.length, 2);
-  assert.equal(calls[0].body.text, '<b>Nova · Review &lt;work&gt;</b> ❓\nProceed?');
-  assert.deepEqual(calls[0].body.reply_markup.inline_keyboard[0].map(button => button.text), ['Yes', 'No']);
-  assert.equal(calls[0].body.parse_mode, 'HTML');
-  assert.deepEqual(
-    await sendChannel(request({ duty: { id: 'home1', title: 'Nova' }, dot, kind: 'message', text: 'Ready', message_id: 8 }), { settings: value, fetch }),
-    { ref: '101:52' },
-  );
+  const team = { id: 'team-a', name: 'Platform' };
+  const view = { goal: 'Ship safely', watches: [{ metric: true, last_output: '8', previous_output: '6' }], members: [], tasks: [], proposals: [{ id: 19, status: 'pending', member_name: 'Rae', text: 'Add review step' }] };
+  const spawn = (_bin, args) => {
+    const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+    queueMicrotask(() => { child.stdout.emit('data', JSON.stringify(view)); child.emit('close', 0); });
+    return child;
+  };
+  assert.deepEqual(await sendChannel(request({ team, task: null, text: 'A & B' }), { settings: value, fetch, spawn }), { ref: '101:50' });
+  assert.deepEqual(calls.map(call => call.body.chat_id), ['101', '202']);
+  assert.match(calls[0].body.text, /^<b>Platform<\/b>\nGoal: Ship safely\nMetric: 8 \(previous: 6\)/);
+  assert.match(calls[0].body.text, /A &amp; B$/);
+  assert.deepEqual(calls[0].body.reply_markup.inline_keyboard, [[
+    { text: 'Approve #19', callback_data: 'p:19:approve' },
+    { text: 'Reject #19', callback_data: 'p:19:reject' },
+  ]]);
   const state = readState(value.statePath);
   assert.equal(state.refs['202:51'], '101:50');
-  assert.deepEqual(state.refDuty['101:50'], { id: 'abc12345', title: 'Review <work>', dot, home: false });
-  assert.deepEqual(state.refDuty['101:52'], { id: 'home1', title: 'Nova', dot, home: true });
+  assert.deepEqual(state.refConversation['101:50'], { type: 'team', id: 'team-a', title: 'Platform' });
 });
 
 test('channel emits error JSON and nonzero exit on Telegram API failure', async () => {

@@ -27,7 +27,3 @@ export function runDetached(settings, args, spawn = nodeSpawn, log = console.err
   child.unref();
   return child;
 }
-
-export function tickDetached(settings, spawn = nodeSpawn) {
-  return runDetached(settings, ['tick'], spawn);
-}

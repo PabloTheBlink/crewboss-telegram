@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 
 const MAX_ENTRIES = 500;
-const TRACKED_MAPS = ['refs', 'refDuty', 'outgoing', 'refRun', 'chatRuns', 'pendingAgents'];
+const TRACKED_MAPS = ['refs', 'refConversation', 'outgoing', 'refRun', 'chatRuns', 'pendingAgents'];
 
 function pruneTrackedMaps(state) {
   for (const name of TRACKED_MAPS) {
@@ -14,11 +14,48 @@ function pruneTrackedMaps(state) {
 export function readState(statePath, fileSystem = fs) {
   try {
     const value = JSON.parse(fileSystem.readFileSync(statePath, 'utf8'));
-    return { offset: value.offset || 0, refs: value.refs || {}, refDuty: value.refDuty || {}, refRun: value.refRun || {}, outgoing: value.outgoing || {}, chatRuns: value.chatRuns || {}, pendingAgents: value.pendingAgents || {}, lastProjects: value.lastProjects || {}, lastTasks: value.lastTasks || {} };
+    return { offset: value.offset || 0, refs: value.refs || {}, refConversation: value.refConversation || {}, refRun: value.refRun || {}, outgoing: value.outgoing || {}, chatRuns: value.chatRuns || {}, pendingAgents: value.pendingAgents || {}, lastProjects: value.lastProjects || {}, lastTasks: value.lastTasks || {} };
   } catch (error) {
-    if (error.code === 'ENOENT') return { offset: 0, refs: {}, refDuty: {}, refRun: {}, outgoing: {}, chatRuns: {}, pendingAgents: {}, lastProjects: {}, lastTasks: {} };
+    if (error.code === 'ENOENT') return { offset: 0, refs: {}, refConversation: {}, refRun: {}, outgoing: {}, chatRuns: {}, pendingAgents: {}, lastProjects: {}, lastTasks: {} };
     throw error;
   }
+}
+
+export function migrateLegacyState(statePath, fileSystem = fs) {
+  let value;
+  try { value = JSON.parse(fileSystem.readFileSync(statePath, 'utf8')); }
+  catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+  if (!Object.hasOwn(value, 'refDuty')) return false;
+
+  const backupPath = `${statePath}.pre-0.4.bak`;
+  try { fileSystem.copyFileSync(statePath, backupPath, fs.constants.COPYFILE_EXCL); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+
+  const refConversation = { ...(value.refConversation || {}) };
+  for (const [ref, duty] of Object.entries(value.refDuty || {})) {
+    if (!duty || typeof duty !== 'object') continue;
+    if (duty.home) {
+      const dot = duty.dot;
+      const teamId = dot && typeof dot === 'object' ? dot.id : dot;
+      refConversation[ref] = { type: 'team', id: String(teamId), title: dot?.name ?? duty.title };
+    } else {
+      refConversation[ref] = { type: 'task', id: String(duty.id), title: duty.title };
+    }
+  }
+  value.refConversation = refConversation;
+  delete value.refDuty;
+
+  const temp = `${statePath}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
+  try {
+    fileSystem.writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
+    fileSystem.renameSync(temp, statePath);
+  } finally {
+    try { fileSystem.unlinkSync(temp); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  return true;
 }
 
 // Channel runs in separate processes, so serialize changes to the shared state.

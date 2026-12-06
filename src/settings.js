@@ -30,7 +30,7 @@ export function loadSettings({ env = process.env, cwd = process.cwd(), fileSyste
     chats: [...new Set(chats)],
     bin: get('CREWBOSS_BIN') || 'crewboss',
     config: get('CREWBOSS_CONFIG') || undefined,
-    dot: get('CREWBOSS_DOT')?.trim() || undefined,
+    team: get('CREWBOSS_TEAM')?.trim() || undefined,
     cwd,
     statePath: path.join(cwd, '.crewboss', 'telegram', 'state.json'),
   };

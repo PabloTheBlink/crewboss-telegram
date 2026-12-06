@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Port the listener and channel plugin to crewboss 0.4 teams, members, unified tasks, and the new channel payload.
+- Route plain text to the configured/default team, support creating/listing/pausing/resuming teams, and reply to team or task messages by reference.
+- Add compact team activity headers with goals, metrics, today's member work, pending questions, and approve/reject controls for role proposals.
+- Replace routine commands with task runs and update the mod manifest and setup guide for crewboss 0.4.
+
 ## 0.3.0
 
 - Make Telegram a conversation with your default dot: plain text calls `crewboss dot say` without spawning `tick`, shows Telegram's typing indicator, and skips the acknowledgement message.

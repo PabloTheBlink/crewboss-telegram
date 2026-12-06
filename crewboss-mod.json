@@ -1,10 +1,10 @@
 {
   "name": "telegram",
-  "description": "Talk to crewboss duties from an allowed Telegram chat.",
+  "description": "Talk to crewboss teams and tasks from an allowed Telegram chat.",
   "services": [
     {
       "name": "listen",
-      "description": "Receive Telegram replies and commands for crewboss duties.",
+      "description": "Receive Telegram replies and commands for crewboss teams and tasks.",
       "command": ["node", "./src/listen.js"]
     }
   ]
