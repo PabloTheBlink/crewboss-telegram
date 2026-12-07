@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Send channel messages with only their team or task heading and stored text; keep Yes/No actions for questions.
+
 ## 0.4.0
 
 - Port the listener and channel plugin to crewboss 0.4 teams, members, unified tasks, and the new channel payload.

@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { parseEnv, loadSettings } from '../src/settings.js';
 import { migrateLegacyState, readState, updateState } from '../src/state.js';
-import { escapeHtml, formatChunks, formatTeamSummary, sendChannel, main } from '../src/channel.js';
+import { escapeHtml, formatChunks, sendChannel, main } from '../src/channel.js';
 
 const directory = () => fs.mkdtempSync(path.join(os.tmpdir(), 'telegram-mod-test-'));
 const settings = cwd => ({ token: '000:FAKE_TOKEN', chats: ['101'], cwd, statePath: path.join(cwd, '.crewboss/telegram/state.json') });
@@ -175,16 +175,7 @@ test('channel question message keeps Yes and No Telegram actions', async () => {
   ]]);
 });
 
-test("team header includes goal, metric, today's work, pending questions and proposal actions", () => {
-  const summary = formatTeamSummary({ goal: 'Ship safely', watches: [{ metric: true, last_output: '8', previous_output: '6' }], members: [{ name: 'Rae', lead: true, last_run: { started_at: new Date().toISOString(), summary: 'Reviewed release' } }], tasks: [{ title: 'Deploy', waiting_question: { text: 'Proceed?' } }], proposals: [{ id: 19, status: 'pending', member_name: 'Rae', text: 'Add review step' }] });
-  assert.match(summary.text, /Goal: Ship safely/);
-  assert.match(summary.text, /Metric: 8 \(previous: 6\)/);
-  assert.match(summary.text, /Rae \(lead\): Reviewed release/);
-  assert.match(summary.text, /Pending questions:\n• Deploy: Proceed\?/);
-  assert.deepEqual(summary.proposals.map(proposal => proposal.id), [19]);
-});
-
-test('channel adds team header and proposal controls, returns first ref, and records owner metadata', async () => {
+test('channel sends only the team heading and stored text without spawning team show', async () => {
   const cwd = directory();
   const value = { ...settings(cwd), chats: ['101', '202'] };
   const calls = [];
@@ -194,20 +185,11 @@ test('channel adds team header and proposal controls, returns first ref, and rec
     return { ok: true, json: async () => ({ ok: true, result: { message_id: nextId++ } }) };
   };
   const team = { id: 'team-a', name: 'Platform' };
-  const view = { goal: 'Ship safely', watches: [{ metric: true, last_output: '8', previous_output: '6' }], members: [], tasks: [], proposals: [{ id: 19, status: 'pending', member_name: 'Rae', text: 'Add review step' }] };
-  const spawn = (_bin, args) => {
-    const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
-    queueMicrotask(() => { child.stdout.emit('data', JSON.stringify(view)); child.emit('close', 0); });
-    return child;
-  };
+  const spawn = () => { throw new Error('sendChannel must not spawn team show'); };
   assert.deepEqual(await sendChannel(request({ team, task: null, text: 'A & B' }), { settings: value, fetch, spawn }), { ref: '101:50' });
   assert.deepEqual(calls.map(call => call.body.chat_id), ['101', '202']);
-  assert.match(calls[0].body.text, /^<b>Platform<\/b>\nGoal: Ship safely\nMetric: 8 \(previous: 6\)/);
-  assert.match(calls[0].body.text, /A &amp; B$/);
-  assert.deepEqual(calls[0].body.reply_markup.inline_keyboard, [[
-    { text: 'Approve #19', callback_data: 'p:19:approve' },
-    { text: 'Reject #19', callback_data: 'p:19:reject' },
-  ]]);
+  assert.equal(calls[0].body.text, '<b>Platform</b>\nA &amp; B');
+  assert.equal(calls[0].body.reply_markup, undefined);
   const state = readState(value.statePath);
   assert.equal(state.refs['202:51'], '101:50');
   assert.deepEqual(state.refConversation['101:50'], { type: 'team', id: 'team-a', title: 'Platform' });

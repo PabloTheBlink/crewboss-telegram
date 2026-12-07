@@ -36,43 +36,13 @@ export function formatChunks({ task = null, team = null, kind, text }, limit = 4
   return chunks;
 }
 
-export function formatTeamSummary(view) {
-  const lines = [`Goal: ${view.goal || 'none'}`];
-  const metric = view.watches?.find(watch => watch.metric);
-  if (metric) lines.push(`Metric: ${metric.last_output ?? 'none'} (previous: ${metric.previous_output ?? 'none'})`);
-  lines.push('Members:');
-  for (const member of view.members || []) {
-    const run = member.last_run;
-    const activityAt = run?.ended_at || run?.started_at;
-    const today = activityAt && new Date(activityAt).toDateString() === new Date().toDateString();
-    lines.push(`• ${member.name}${member.lead ? ' (lead)' : ''}: ${today ? (run.summary || run.status) : 'no work today'}`);
-  }
-  const questions = (view.tasks || []).filter(task => task.waiting_question);
-  if (questions.length) {
-    lines.push('Pending questions:');
-    for (const task of questions) lines.push(`• ${task.title}: ${task.waiting_question.text}`);
-  }
-  const proposals = (view.proposals || []).filter(proposal => proposal.status === 'pending');
-  if (proposals.length) {
-    lines.push('Pending role proposals:');
-    for (const proposal of proposals) lines.push(`• #${proposal.id} ${proposal.member_name || proposal.member_id}: ${proposal.text}`);
-  }
-  return { text: lines.join('\n'), proposals };
-}
-
 export async function sendChannel(request, { settings = loadSettings(), fetch = globalThis.fetch, read = readState, update = updateState, spawn } = {}) {
   const { team = null, task = null, kind, text, message_id: messageId } = request?.args || {};
   if (request?.op !== 'send' ||
       (team !== null && (!team.id || !team.name)) || (task !== null && (!task.id || !task.title)) ||
       !['message', 'question', 'error'].includes(kind) || typeof text !== 'string' || !Number.isInteger(messageId))
     throw new Error('Invalid channel send request.');
-  let teamSummary = null;
-  if (team) {
-    const view = JSON.parse(await runCrewboss(settings, ['team', 'show', team.id, '--json'], spawn ? (bin, args, options) => spawn(bin, args, options) : undefined));
-    teamSummary = formatTeamSummary(view);
-  }
-  const heading = formatChunks({ team, task, kind, text: teamSummary ? `${teamSummary.text}\n\n${text}` : text });
-  const chunks = heading;
+  const chunks = formatChunks({ team, task, kind, text });
   const key = String(messageId);
   const delivered = read(settings.statePath).outgoing[key] || {};
   let ref = delivered[settings.chats[0]]?.[0] ? `${settings.chats[0]}:${delivered[settings.chats[0]][0]}` : undefined;
@@ -80,16 +50,12 @@ export async function sendChannel(request, { settings = loadSettings(), fetch = 
     for (let index = 0; index < chunks.length; index++) {
       if (delivered[chat]?.[index]) continue;
       const body = { chat_id: chat, text: chunks[index], parse_mode: 'HTML' };
-      if (index === 0 && (teamSummary?.proposals.length || kind === 'question')) body.reply_markup = {
+      if (index === 0 && kind === 'question') body.reply_markup = {
         inline_keyboard: [
-          ...(teamSummary?.proposals.map(proposal => [
-            { text: `Approve #${proposal.id}`, callback_data: `p:${proposal.id}:approve` },
-            { text: `Reject #${proposal.id}`, callback_data: `p:${proposal.id}:reject` },
-          ]) || []),
-          ...(kind === 'question' ? [[
+          [
             { text: 'Yes', callback_data: `q:${request.args.message_id}:yes` },
             { text: 'No', callback_data: `q:${request.args.message_id}:no` },
-          ]] : []),
+          ],
         ],
       };
       const result = await telegram('sendMessage', body, { token: settings.token, fetch });
