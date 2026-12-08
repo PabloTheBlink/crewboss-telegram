@@ -144,7 +144,10 @@ export function createListener({
       return;
     }
     if (event.kind === 'question' || event.kind === 'blocked') {
-      for (const chat of settings.chats) await sendRunEvent(chat, event, event.kind === 'question' ? '❓' : '⛔');
+      // Questions go to whoever launched the run: only runs started from Telegram are relayed here;
+      // runs started by another session or by the team reach their own launcher.
+      const chat = read(settings.statePath).chatRuns[String(event.run_id)];
+      if (chat) await sendRunEvent(chat, event, event.kind === 'question' ? '❓' : '⛔');
       return;
     }
     if (event.kind === 'finished') {

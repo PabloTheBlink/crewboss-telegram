@@ -182,17 +182,18 @@ const event = (id, kind, messageText = 'Need a decision', runId = 42) => ({
   id, run_id: runId, kind, message: messageText, run_name: 'builder', repo: 'sample-repo', at: '2026-12-03T10:00:00Z',
 });
 
-test('question and blocked events reach only configured chats with run labels and references', async () => {
+test('question and blocked events reach only the chat that launched the run', async () => {
   const { listener, settings, calls } = fixture({ chats: ['101', '202'] });
   await listener.handleEvent(event(1, 'question'));
   await listener.handleEvent(event(2, 'blocked', 'Access denied'));
-  assert.deepEqual(calls.api.map(call => call.body.chat_id), ['101', '202', '101', '202']);
+  assert.deepEqual(sent(calls), []);
+  await updateState(settings.statePath, state => { state.chatRuns['42'] = '202'; });
+  await listener.handleEvent(event(3, 'question'));
+  await listener.handleEvent(event(4, 'blocked', 'Access denied'));
+  assert.deepEqual(calls.api.map(call => call.body.chat_id), ['202', '202']);
   assert.match(sent(calls)[0], /^❓ builder@sample-repo \(run 42\)\nNeed a decision$/);
-  assert.match(sent(calls)[2], /^⛔ builder@sample-repo \(run 42\)\nAccess denied$/);
-  const state = readState(settings.statePath);
-  assert.equal(state.refRun['101:20'], '42');
-  assert.equal(state.refRun['202:20'], '42');
-  assert.equal(calls.api.some(call => call.body.chat_id === '303'), false);
+  assert.match(sent(calls)[1], /^⛔ builder@sample-repo \(run 42\)\nAccess denied$/);
+  assert.equal(readState(settings.statePath).refRun['202:20'], '42');
 });
 
 test('unauthorized chat commands never call crewboss or send a response', async () => {
@@ -216,7 +217,8 @@ test('finished events only reach the chat that launched the run and other kinds 
 });
 
 test('reply to a forwarded agent message calls crewboss say while plain text goes to its team', async () => {
-  const { listener, calls } = fixture({ team: 'Nova' });
+  const { listener, settings, calls } = fixture({ team: 'Nova' });
+  await updateState(settings.statePath, state => { state.chatRuns['42'] = '101'; });
   await listener.handleEvent(event(1, 'question'));
   await listener.handle(message('Use the safe option', { reply_to_message: { from: { is_bot: true }, message_id: 20 } }));
   await listener.handle(message('Anything else today?'));
@@ -230,7 +232,8 @@ test('reply to a forwarded agent message calls crewboss say while plain text goe
 });
 
 test('say failure on a finished run is reported without a team tick', async () => {
-  const { listener, calls } = fixture({ cli: () => new Error('run 42 already finished (ok); nobody will read it') });
+  const { listener, settings, calls } = fixture({ cli: () => new Error('run 42 already finished (ok); nobody will read it') });
+  await updateState(settings.statePath, state => { state.chatRuns['42'] = '101'; });
   await listener.handleEvent(event(1, 'question'));
   await listener.handle(message('Too late', { reply_to_message: { from: { is_bot: true }, message_id: 20 } }));
   assert.match(sent(calls)[1], /already finished/);
@@ -360,6 +363,7 @@ test('events child parses JSON lines and restarts with backoff and since ID', as
     return { ok: true, json: async () => ({ ok: true, result: { message_id: 50 } }) };
   };
   const listener = createListener({ settings, spawn, fetch, sleep: async ms => { delays.push(ms); } });
+  await updateState(settings.statePath, state => { state.chatRuns['42'] = '101'; });
   const watching = listener.watchEvents();
   children[0].stdout.emit('data', JSON.stringify(event(7, 'question')).slice(0, 20));
   children[0].stdout.emit('data', JSON.stringify(event(7, 'question')).slice(20) + '\n');
