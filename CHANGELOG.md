@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0
+
+- Migrate to the crewboss 0.5 long-running channel protocol (`channels: ["bot"]` over stdin/stdout newline-delimited JSON); remove the old one-shot `channel.js` plugin, `listen` service, and CLI shell-outs (`src/crewboss.js`).
+- Run Telegram long-polling and crewboss `send`/`event`/`call`/`message` handling in a single process (`src/bot.js`) with a dedicated request/response protocol module (`src/protocol.js`).
+- Route replies via `reply_to` refs (with `ref` set to the last chunk `<chat>:<message_id>`), plain text via `target: { team }`, run replies via `target: { run }`, and all slash commands and proposal buttons via `call`.
+- Simplify `.crewboss/telegram/state.json` to keep only Telegram state (offset, delivery deduplication, chat-launched runs, run-event mappings, and numbered listings) and drop legacy `refDuty`/`refConversation`/`refs` maps.
+- Add group and supergroup chat support: allow negative chat IDs in `TELEGRAM_CHAT_ID`, require both chat and sender user to be authorized, fetch bot identity once via `getMe`, and respond only to `@<bot>` mentions (stripping the mention), replies to the bot's messages, and `/cmd` or `/cmd@<bot>` commands while silently ignoring other chatter.
+
 ## 0.4.1
 
 - Send channel messages with only their team or task heading and stored text; keep Yes/No actions for questions.

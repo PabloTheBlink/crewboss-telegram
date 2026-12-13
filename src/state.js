@@ -2,7 +2,8 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 
 const MAX_ENTRIES = 500;
-const TRACKED_MAPS = ['refs', 'refConversation', 'outgoing', 'refRun', 'chatRuns', 'pendingAgents'];
+const TRACKED_MAPS = ['outgoing', 'refRun', 'chatRuns'];
+const queues = new Map();
 
 function pruneTrackedMaps(state) {
   for (const name of TRACKED_MAPS) {
@@ -14,67 +15,26 @@ function pruneTrackedMaps(state) {
 export function readState(statePath, fileSystem = fs) {
   try {
     const value = JSON.parse(fileSystem.readFileSync(statePath, 'utf8'));
-    return { offset: value.offset || 0, refs: value.refs || {}, refConversation: value.refConversation || {}, refRun: value.refRun || {}, outgoing: value.outgoing || {}, chatRuns: value.chatRuns || {}, pendingAgents: value.pendingAgents || {}, lastProjects: value.lastProjects || {}, lastTasks: value.lastTasks || {} };
+    return {
+      offset: value.offset || 0,
+      outgoing: value.outgoing || {},
+      refRun: value.refRun || {},
+      chatRuns: value.chatRuns || {},
+      lastProjects: value.lastProjects || {},
+      lastTasks: value.lastTasks || {},
+    };
   } catch (error) {
-    if (error.code === 'ENOENT') return { offset: 0, refs: {}, refConversation: {}, refRun: {}, outgoing: {}, chatRuns: {}, pendingAgents: {}, lastProjects: {}, lastTasks: {} };
+    if (error.code === 'ENOENT') {
+      return { offset: 0, outgoing: {}, refRun: {}, chatRuns: {}, lastProjects: {}, lastTasks: {} };
+    }
     throw error;
   }
 }
 
-export function migrateLegacyState(statePath, fileSystem = fs) {
-  let value;
-  try { value = JSON.parse(fileSystem.readFileSync(statePath, 'utf8')); }
-  catch (error) {
-    if (error.code === 'ENOENT') return false;
-    throw error;
-  }
-  if (!Object.hasOwn(value, 'refDuty')) return false;
-
-  const backupPath = `${statePath}.pre-0.4.bak`;
-  try { fileSystem.copyFileSync(statePath, backupPath, fs.constants.COPYFILE_EXCL); }
-  catch (error) { if (error.code !== 'EEXIST') throw error; }
-
-  const refConversation = { ...(value.refConversation || {}) };
-  for (const [ref, duty] of Object.entries(value.refDuty || {})) {
-    if (!duty || typeof duty !== 'object') continue;
-    if (duty.home) {
-      const dot = duty.dot;
-      const teamId = dot && typeof dot === 'object' ? dot.id : dot;
-      refConversation[ref] = { type: 'team', id: String(teamId), title: dot?.name ?? duty.title };
-    } else {
-      refConversation[ref] = { type: 'task', id: String(duty.id), title: duty.title };
-    }
-  }
-  value.refConversation = refConversation;
-  delete value.refDuty;
-
-  const temp = `${statePath}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
-  try {
-    fileSystem.writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
-    fileSystem.renameSync(temp, statePath);
-  } finally {
-    try { fileSystem.unlinkSync(temp); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  }
-  return true;
-}
-
-// Channel runs in separate processes, so serialize changes to the shared state.
-export async function updateState(statePath, change, { fileSystem = fs, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now } = {}) {
-  fileSystem.mkdirSync(path.dirname(statePath), { recursive: true });
-  const lockPath = `${statePath}.lock`;
-  let lock;
-  for (let attempt = 0; attempt < 100; attempt++) {
-    try { lock = fileSystem.openSync(lockPath, 'wx', 0o600); break; }
-    catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      try {
-        if (now() - fileSystem.statSync(lockPath).mtimeMs > 30000) fileSystem.unlinkSync(lockPath);
-      } catch (statError) { if (statError.code !== 'ENOENT') throw statError; }
-      await sleep(20);
-    }
-  }
-  if (lock === undefined) throw new Error('Telegram state is locked.');
-  try {
+export function updateState(statePath, change, { fileSystem = fs } = {}) {
+  const previous = queues.get(statePath) || Promise.resolve();
+  const next = previous.catch(() => {}).then(() => {
+    fileSystem.mkdirSync(path.dirname(statePath), { recursive: true });
     const state = readState(statePath, fileSystem);
     change(state);
     pruneTrackedMaps(state);
@@ -86,8 +46,8 @@ export async function updateState(statePath, change, { fileSystem = fs, sleep = 
       try { fileSystem.unlinkSync(temp); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
     return state;
-  } finally {
-    fileSystem.closeSync(lock);
-    fileSystem.unlinkSync(lockPath);
-  }
+  });
+  queues.set(statePath, next);
+  next.finally(() => { if (queues.get(statePath) === next) queues.delete(statePath); });
+  return next;
 }
