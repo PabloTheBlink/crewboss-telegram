@@ -184,9 +184,9 @@ export function createProtocol({
     handlers.onClose?.();
   }
 
-  const call = (operation, inputArg = {}) => request({ type: 'call', operation, input: inputArg });
-  const message = ({ text, author, reply_to = null, target = null }) =>
-    request({ type: 'message', text, author, reply_to, target });
+  const call = (operation, inputArg = {}, from) => request({ type: 'call', operation, input: inputArg, from });
+  const message = ({ text, from, reply_to = null, target = null }) =>
+    request({ type: 'message', from, text, reply_to, target });
   const setHandlers = next => { handlers = { ...handlers, ...next }; };
   const flush = () => Promise.allSettled([...inFlight]);
 

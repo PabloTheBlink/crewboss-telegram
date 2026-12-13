@@ -282,6 +282,24 @@ test('event relays question, blocked, and finished only to the chat that launche
   f.close();
 });
 
+test('approval request renders Yes and No buttons and callback sends approval reply', async () => {
+  const f = fixture();
+  await f.bot.handleEvent({ kind: 'approval_requested', approval_id: 17, ref: 'approval:17', action: 'Bash(git push)', detail: 'Publish changes', expires_at: 'later', choices: ['Yes', 'No'] });
+  const prompt = f.calls.api.find(c => c.method === 'sendMessage');
+  assert.deepEqual(prompt.body.reply_markup.inline_keyboard[0].map(b => b.text), ['Yes', 'No']);
+  await f.bot.handleUpdate({ callback_query: { id: 'a1', data: 'a:17:no', from: { id: 101, first_name: 'Alice' }, message: { chat: { id: 101, type: 'private' }, message_id: 20, text: prompt.body.text } } });
+  assert.deepEqual(f.calls.core[0], { type: 'message', id: 1, from: { id: '101', name: 'Alice' }, text: 'No', reply_to: 'approval:17', target: null });
+  assert.match(f.calls.api.find(c => c.method === 'editMessageText').body.text, /Outcome: No/);
+  f.close();
+});
+
+test('unknown crewboss sender identity error is shown in Telegram', async () => {
+  const f = fixture({ team: 'Platform', onMessage: () => { throw new Error('Unknown sender. Add identity telegram-bot:101'); } });
+  await f.bot.handleUpdate(msg('hello'));
+  assert.match(sentTexts(f.calls)[0], /Add identity telegram-bot:101/);
+  f.close();
+});
+
 // --- Reply routing & default-team plain text ---
 
 test('reply to a bot message routes via message with reply_to ref', async () => {
@@ -294,7 +312,7 @@ test('reply to a bot message routes via message with reply_to ref', async () => 
     type: 'message',
     id: 1,
     text: 'Looks good',
-    author: 'Alice',
+    from: { id: '101', name: 'Alice' },
     reply_to: '101:77',
     target: null,
   }]);
@@ -335,7 +353,7 @@ test('reply to a relayed run event routes via message with numeric target run', 
     type: 'message',
     id: 1,
     text: 'Use main',
-    author: 'Alice',
+    from: { id: '101', name: 'Alice' },
     reply_to: null,
     target: { run: 42 },
   }]);
@@ -369,7 +387,7 @@ test('Yes/No question button routes via message with reply_to and edits the prom
     type: 'message',
     id: 1,
     text: 'Yes',
-    author: 'Alice',
+    from: { id: '101', name: 'Alice' },
     reply_to: '101:77',
     target: null,
   }]);
@@ -387,7 +405,7 @@ test('plain text routes to configured default team with typing action', async ()
     type: 'message',
     id: 1,
     text: 'Check open tasks',
-    author: 'Alice',
+    from: { id: '101', name: 'Alice' },
     reply_to: null,
     target: { team: 'Platform' },
   }]);
@@ -395,25 +413,12 @@ test('plain text routes to configured default team with typing action', async ()
   f.close();
 });
 
-test('plain text resolves single default team via call team_list and shows setup help when ambiguous', async () => {
-  const one = fixture({ onCall: op => op === 'team_list' ? [{ id: 'team-a', name: 'Platform' }] : [] });
-  await one.bot.handleUpdate(msg('Morning update?'));
-  assert.deepEqual(one.calls.core.map(c => ({ type: c.type, op: c.operation, target: c.target })), [
-    { type: 'call', op: 'team_list', target: undefined },
-    { type: 'message', op: undefined, target: { team: 'team-a' } },
-  ]);
-  one.close();
-
-  const none = fixture({ onCall: () => [] });
-  await none.bot.handleUpdate(msg('hello'));
-  assert.match(sentTexts(none.calls)[0], /\/team <name> <goal>/);
-  assert.match(sentTexts(none.calls)[0], /CREWBOSS_TEAM/);
-  none.close();
-
-  const several = fixture({ onCall: () => [{ name: 'A' }, { name: 'B' }] });
-  await several.bot.handleUpdate(msg('hello'));
-  assert.match(sentTexts(several.calls)[0], /Multiple teams exist \(A, B\)/);
-  several.close();
+test('plain text without configured default team asks for setup without making a userless call', async () => {
+  const f = fixture();
+  await f.bot.handleUpdate(msg('hello'));
+  assert.equal(f.calls.core.length, 0);
+  assert.match(sentTexts(f.calls)[0], /CREWBOSS_TEAM/);
+  f.close();
 });
 
 // --- Commands & proposal buttons via call ---
@@ -438,8 +443,8 @@ test('proposal approve and reject buttons call proposal_approve and proposal_rej
   });
 
   assert.deepEqual(f.calls.core, [
-    { type: 'call', id: 1, operation: 'proposal_approve', input: { id: 19 } },
-    { type: 'call', id: 2, operation: 'proposal_reject', input: { id: 20 } },
+    { type: 'call', id: 1, operation: 'proposal_approve', input: { id: 19 }, from: { id: '101', name: 'Alice' } },
+    { type: 'call', id: 2, operation: 'proposal_reject', input: { id: 20 }, from: { id: '101', name: 'Alice' } },
   ]);
   const edits = f.calls.api.filter(c => c.method === 'editMessageText');
   assert.match(edits[0].body.text, /Proposal #19 approved/);
@@ -591,9 +596,9 @@ test('group chat handles @bot mention (stripping mention) and caches getMe acros
 
   const getMeCalls = f.calls.api.filter(c => c.method === 'getMe');
   assert.equal(getMeCalls.length, 1);
-  assert.deepEqual(f.calls.core.map(c => ({ text: c.text, author: c.author, target: c.target })), [
-    { text: 'check open tasks', author: 'Alice', target: { team: 'Platform' } },
-    { text: 'hey status please', author: 'Alice', target: { team: 'Platform' } },
+  assert.deepEqual(f.calls.core.map(c => ({ text: c.text, from: c.from, target: c.target })), [
+    { text: 'check open tasks', from: { id: '101', name: 'Alice' }, target: { team: 'Platform' } },
+    { text: 'hey status please', from: { id: '101', name: 'Alice' }, target: { team: 'Platform' } },
   ]);
   const typingCalls = f.calls.api.filter(c => c.method === 'sendChatAction');
   assert.deepEqual(typingCalls.map(c => c.body.chat_id), [-100555, -100555]);
@@ -661,7 +666,7 @@ test('group chat authorizes callbacks for allowed chat and user', async () => {
   });
 
   assert.deepEqual(f.calls.core, [
-    { type: 'call', id: 1, operation: 'proposal_approve', input: { id: 5 } },
+    { type: 'call', id: 1, operation: 'proposal_approve', input: { id: 5 }, from: { id: '101', name: 'Alice' } },
   ]);
   f.close();
 });

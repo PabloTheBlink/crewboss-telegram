@@ -38,3 +38,8 @@
 - Add a Telegram listener for duty replies, Yes/No answers, and chat commands.
 - Persist polling offset and duty routing state atomically in the crewboss workspace.
 - Add offline tests for settings, delivery, routing, commands, and polling failures.
+# 2.0.0
+
+- Adopt the CrewBoss 1.0 channel protocol: send Telegram identity on every message and call; CrewBoss resolves authors and permissions.
+- Render approval requests with Yes/No buttons and relay answers to CrewBoss.
+- Remove the userless startup/default-team listing call.

@@ -2,6 +2,16 @@
 
 Talk to crewboss teams, tasks, and agents from allowed Telegram private chats and groups. Plain text in a private chat (or mentioning the bot in a group) goes to the configured default team; replies to bot messages go back to the referenced team, task, or run.
 
+## CrewBoss identity and permissions
+
+Map each Telegram user who should use this channel to a crewboss user. The channel name is `<mod>-<channel>`; for this mod it is `telegram-bot`:
+
+```sh
+crewboss user identity-add <user> telegram-bot:<telegram user id>
+```
+
+The configured Telegram chat and user allow-list remains the first filter. CrewBoss identities and their crewboss roles are the permission system for channel messages and commands; an unmapped sender sees the identity-add instruction returned by crewboss.
+
 Requires crewboss 0.5 and Node.js 22.13 or newer. This mod has no dependencies.
 
 ## Set up the bot

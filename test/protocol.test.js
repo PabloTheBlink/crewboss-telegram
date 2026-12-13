@@ -35,13 +35,14 @@ test('protocol correlates out-of-order call and message results by numeric id', 
   const protocol = createProtocol({ input, output, log: () => {} });
   protocol.start();
 
-  const p1 = protocol.call('team_list', {});
-  const p2 = protocol.message({ text: 'Hello', author: 'Alice', reply_to: null, target: { team: 'Platform' } });
+  const from = { id: '101', name: 'Alice' };
+  const p1 = protocol.call('team_list', {}, from);
+  const p2 = protocol.message({ text: 'Hello', from, reply_to: null, target: { team: 'Platform' } });
 
   assert.equal(written.length, 2);
-  assert.deepEqual(written[0], { type: 'call', id: 1, operation: 'team_list', input: {} });
+  assert.deepEqual(written[0], { type: 'call', id: 1, operation: 'team_list', input: {}, from });
   assert.deepEqual(written[1], {
-    type: 'message', id: 2, text: 'Hello', author: 'Alice', reply_to: null, target: { team: 'Platform' },
+    type: 'message', id: 2, from, text: 'Hello', reply_to: null, target: { team: 'Platform' },
   });
 
   // Respond out of order.
@@ -58,7 +59,7 @@ test('protocol rejects call or message when core returns an error result', async
   const protocol = createProtocol({ input, output, log: () => {} });
   protocol.start();
 
-  const pending = protocol.message({ text: 'Hi', author: 'Alice', reply_to: '101:999', target: null });
+  const pending = protocol.message({ text: 'Hi', from: { id: '101', name: 'Alice' }, reply_to: '101:999', target: null });
   input.write(`${JSON.stringify({ type: 'result', id: 1, error: 'message ref not found: 101:999' })}\n`);
 
   await assert.rejects(pending, /message ref not found: 101:999/);

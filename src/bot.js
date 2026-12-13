@@ -99,35 +99,21 @@ export function createBot({
 
   const resolveDefaultTeam = async () => {
     if (settings.team) return { ok: true, ref: settings.team, label: settings.team };
-    const list = expectArray(await proto.call('team_list', {}), 'team_list');
-    if (list.length === 1) {
-      const team = list[0];
-      const ref = team?.id || team?.name;
-      const label = team?.name || team?.id;
-      if (!ref) throw new Error('crewboss team_list returned an invalid team.');
-      return { ok: true, ref: String(ref), label: String(label) };
-    }
-    if (list.length === 0) {
-      return {
-        ok: false,
-        reason: 'No team exists yet. Create one with `/team <name> <goal>`, or set CREWBOSS_TEAM=<name or id> in your environment or workspace .env.',
-      };
-    }
-    const names = list.map(team => team?.name || team?.id).filter(Boolean).join(', ');
     return {
       ok: false,
-      reason: `Multiple teams exist (${names}). Set CREWBOSS_TEAM=<name or id> in your environment or workspace .env to choose the default team.`,
+      reason: 'Set CREWBOSS_TEAM=<name or id> in your environment or workspace .env to choose the default team.',
     };
   };
 
-  const sayRef = async (chat, ref, text, author) => {
-    try { await proto.message({ text, author, reply_to: ref, target: null }); }
+  const sender = user => ({ id: String(user?.id ?? ''), name: formatAuthor(user) });
+  const sayRef = async (chat, ref, text, from) => {
+    try { await proto.message({ text, from, reply_to: ref, target: null }); }
     catch (error) { await send(chat, `Could not send reply: ${error.message}`); return; }
     await send(chat, '→ conversation');
   };
 
-  const sayRun = async (chat, runId, text, author) => {
-    try { await proto.message({ text, author, reply_to: null, target: { run: runId } }); }
+  const sayRun = async (chat, runId, text, from) => {
+    try { await proto.message({ text, from, reply_to: null, target: { run: runId } }); }
     catch (error) { await send(chat, `Could not send reply to run ${runId}: ${error.message}`); return; }
     await send(chat, `→ run ${runId}`);
   };
@@ -205,6 +191,14 @@ export function createBot({
   }
 
   async function handleEvent(event) {
+    if (event?.kind === 'approval_requested') {
+      const text = `⚠️ Approval requested\n${event.action || ''}\n${event.detail || ''}${event.expires_at ? `\nExpires: ${event.expires_at}` : ''}`;
+      for (const chat of settings.chats) await api('sendMessage', { chat_id: chat, text, reply_markup: { inline_keyboard: [[
+        { text: 'Yes', callback_data: `a:${event.approval_id}:yes` },
+        { text: 'No', callback_data: `a:${event.approval_id}:no` },
+      ]] } });
+      return;
+    }
     if (!event || !Number.isInteger(event.run_id)) return;
     if (!['question', 'blocked', 'finished'].includes(event.kind)) return;
     const chat = read(settings.statePath).chatRuns[String(event.run_id)];
@@ -213,41 +207,35 @@ export function createBot({
     await sendRunEvent(chat, event, marker);
   }
 
-  async function handleCommand(chat, action, argument) {
+  async function handleCommand(chat, action, argument, from) {
+    const call = (operation, input) => proto.call(operation, input, from);
     try {
       if (action === 'help' || action === 'start') {
-        let label = settings.team;
-        if (!label) {
-          try {
-            const team = await resolveDefaultTeam();
-            if (team.ok) label = team.label;
-          } catch { /* fall back to generic help when team list fails */ }
-        }
-        await send(chat, helpText(label));
+        await send(chat, helpText(settings.team));
       } else if (action === 'team') {
         const match = /^(\S+)\s+([\s\S]+)$/.exec(argument || '');
         if (!match) throw new Error('Usage: /team <name> <goal>');
-        const result = await proto.call('team_add', { name: match[1], goal: match[2] });
+        const result = await call('team_add', { name: match[1], goal: match[2] });
         await send(chat, `Created team ${result.name} (${result.id}).`);
       } else if (action === 'teams') {
-        const teams = expectArray(await proto.call('team_list', {}), 'team_list');
+        const teams = expectArray(await call('team_list', {}), 'team_list');
         await send(chat, teams.length
           ? teams.map(team => `${team.name} (${team.id})${team.paused_at ? ' — paused' : ''}`).join('\n')
           : 'No teams.');
       } else if (action === 'members') {
-        const members = expectArray(await proto.call('member_list', {}), 'member_list');
+        const members = expectArray(await call('member_list', {}), 'member_list');
         await send(chat, members.length
           ? members.map(member => `${member.name} (${member.id})${member.team_name ? ` — ${member.team_name}` : ''}`).join('\n')
           : 'No members.');
       } else if (action === 'pause' || action === 'resume') {
         if (!argument) throw new Error(`Usage: /${action} <team>`);
-        await proto.call(action === 'pause' ? 'team_pause' : 'team_resume', { id: argument });
+        await call(action === 'pause' ? 'team_pause' : 'team_resume', { id: argument });
         await send(chat, `${action === 'pause' ? 'Paused' : 'Resumed'} ${argument}.`);
       } else if (action === 'agent') {
         const match = /^(\S+)\s+([\s\S]+)$/.exec(argument || '');
         if (!match) throw new Error('Usage: /agent <persona> <task>');
         const [, persona, task] = match;
-        const result = await proto.call('agent_start', { persona, task });
+        const result = await call('agent_start', { persona, task });
         if (Number.isInteger(result?.run_id)) {
           await update(settings.statePath, state => {
             state.chatRuns[String(result.run_id)] = String(chat);
@@ -257,12 +245,12 @@ export function createBot({
           await send(chat, `Launched ${persona}.`);
         }
       } else if (action === 'runs') {
-        const runs = expectArray(await proto.call('runs_list', { limit: 20 }), 'runs_list');
+        const runs = expectArray(await call('runs_list', { limit: 20 }), 'runs_list');
         await send(chat, runs.length
           ? `Recent runs:\n${runs.map(run => `#${run.id} ${run.name || 'run'}${run.repo ? `@${run.repo}` : ''} — ${run.status}${run.summary ? `: ${String(run.summary).replace(/\s+/g, ' ').slice(0, 100)}` : ''}`).join('\n')}`
           : 'No recent runs.');
       } else if (action === 'projects') {
-        const projects = expectArray(await proto.call('projects_list', {}), 'projects_list');
+        const projects = expectArray(await call('projects_list', {}), 'projects_list');
         await update(settings.statePath, state => {
           state.lastProjects[String(chat)] = projects.slice(0, 500).map(project => String(project.id));
         });
@@ -272,7 +260,7 @@ export function createBot({
       } else if (action === 'tasks') {
         const inputArg = { status: 'open' };
         if (argument) inputArg.project = projectId(chat, argument);
-        const tasks = expectArray(await proto.call('task_list', inputArg), 'task_list');
+        const tasks = expectArray(await call('task_list', inputArg), 'task_list');
         await update(settings.statePath, state => {
           state.lastTasks[String(chat)] = tasks.slice(0, 500).map(task => String(task.id));
         });
@@ -280,7 +268,7 @@ export function createBot({
           ? tasks.slice(0, 500).map((task, index) => `${index + 1}. ${task.title} (${task.id}) [${task.project}]`).join('\n')
           : 'No open tasks.');
       } else if (action === 'recurring') {
-        const tasks = expectArray(await proto.call('task_list', { recurring: true, status: 'all' }), 'task_list');
+        const tasks = expectArray(await call('task_list', { recurring: true, status: 'all' }), 'task_list');
         await send(chat, tasks.length
           ? tasks.map(task => `${task.name || task.title} (${task.id}) — ${task.awaiting_reply ? 'waiting for reply' : task.status}${task.next_run ? `; next: ${task.next_run}` : ''}`).join('\n')
           : 'No recurring tasks.');
@@ -288,7 +276,7 @@ export function createBot({
         const match = /^(\S+)\s+([\s\S]+)$/.exec(argument || '');
         if (!match) throw new Error('Usage: /task <number or project> <title>');
         const project = projectId(chat, match[1]);
-        const result = await proto.call('task_add', { project, title: match[2] });
+        const result = await call('task_add', { project, title: match[2] });
         await send(chat, `Created task ${result.id} in ${project}.`);
       } else if (action === 'done') {
         if (!argument || /\s/.test(argument)) throw new Error('Usage: /done <number or id>');
@@ -297,15 +285,15 @@ export function createBot({
           id = read(settings.statePath).lastTasks[String(chat)]?.[Number(argument) - 1];
           if (!id) throw new Error(`No task numbered ${argument}. Use /tasks.`);
         }
-        await proto.call('task_done', { id });
+        await call('task_done', { id });
         await send(chat, `Completed task ${id}.`);
       } else if (action === 'run') {
         if (!argument) throw new Error('Usage: /run <task>');
-        await proto.call('task_run', { id: argument });
+        await call('task_run', { id: argument });
         await send(chat, `Started task ${argument}.`);
       } else if (action === 'memory') {
         if (!argument) throw new Error('Usage: /memory <query>');
-        const notes = expectArray(await proto.call('memory_search', { query: argument, limit: 10 }), 'memory_search');
+        const notes = expectArray(await call('memory_search', { query: argument, limit: 10 }), 'memory_search');
         await send(chat, notes.length
           ? notes.map(note => `#${note.id} [${note.scope}] ${note.text}`).join('\n')
           : 'No matching memory.');
@@ -325,12 +313,22 @@ export function createBot({
       }
       const proposalMatch = /^p:(\d+):(approve|reject)$/.exec(callback.data || '');
       const questionMatch = /^q:\d+:(yes|no)$/.exec(callback.data || '');
-      if ((!proposalMatch && !questionMatch) || !callback.message?.message_id) return;
+      const approvalMatch = /^a:(\d+):(yes|no)$/.exec(callback.data || '');
+      if ((!proposalMatch && !questionMatch && !approvalMatch) || !callback.message?.message_id) return;
       await api('answerCallbackQuery', { callback_query_id: callback.id });
+      if (approvalMatch) {
+        const [, id, decision] = approvalMatch;
+        const choice = decision === 'yes' ? 'Yes' : 'No';
+        try { await proto.message({ text: choice, from: sender(callback.from), reply_to: `approval:${id}` }); }
+        catch (error) { await send(chat, error.message); return; }
+        try { await api('editMessageText', { chat_id: chat, message_id: callback.message.message_id, text: `${callback.message.text || ''}\n\nOutcome: ${choice}`, reply_markup: { inline_keyboard: [] } }); }
+        catch (error) { log(`Telegram edit after approval: ${error.message}`); }
+        return;
+      }
       if (proposalMatch) {
         const [, id, decision] = proposalMatch;
         try {
-          await proto.call(decision === 'approve' ? 'proposal_approve' : 'proposal_reject', { id: Number(id) });
+          await proto.call(decision === 'approve' ? 'proposal_approve' : 'proposal_reject', { id: Number(id) }, sender(callback.from));
         } catch (error) {
           await send(chat, `Could not ${decision} proposal ${id}: ${error.message}`);
           return;
@@ -351,7 +349,7 @@ export function createBot({
       const ref = resolveOutgoingRef(state, copyRef);
       const choice = questionMatch[1] === 'yes' ? 'Yes' : 'No';
       try {
-        await proto.message({ text: choice, author: formatAuthor(callback.from), reply_to: ref, target: null });
+        await proto.message({ text: choice, from: sender(callback.from), reply_to: ref, target: null });
       } catch (error) {
         await send(chat, `Could not send reply: ${error.message}`);
         return;
@@ -396,7 +394,7 @@ export function createBot({
       if (group && targetBot) {
         if (!info?.username || targetBot.toLowerCase() !== info.username.toLowerCase()) return;
       }
-      await handleCommand(chat, command[1].toLowerCase(), command[3]?.trim());
+      await handleCommand(chat, command[1].toLowerCase(), command[3]?.trim(), sender(message.from));
       return;
     }
 
@@ -405,16 +403,16 @@ export function createBot({
       if (!text) return;
     }
 
-    const author = formatAuthor(message.from);
+    const from = sender(message.from);
     if (replyToBot) {
       const copyRef = `${chat}:${message.reply_to_message.message_id}`;
       const state = read(settings.statePath);
       if (state.refRun[copyRef]) {
-        await sayRun(chat, Number(state.refRun[copyRef]), text, author);
+        await sayRun(chat, Number(state.refRun[copyRef]), text, from);
         return;
       }
       const ref = resolveOutgoingRef(state, copyRef);
-      await sayRef(chat, ref, text, author);
+      await sayRef(chat, ref, text, from);
       return;
     }
 
@@ -422,7 +420,7 @@ export function createBot({
     try { team = await resolveDefaultTeam(); }
     catch (error) { await send(chat, `Could not resolve default team: ${error.message}`); return; }
     if (!team.ok) { await send(chat, team.reason); return; }
-    try { await proto.message({ text, author, reply_to: null, target: { team: team.ref } }); }
+    try { await proto.message({ text, from, reply_to: null, target: { team: team.ref } }); }
     catch (error) { await send(chat, `Could not send message: ${error.message}`); return; }
     await sendTyping(chat);
   }
